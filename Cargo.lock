@@ -2096,14 +2096,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "infinite-cli"
-version = "0.1.0"
-dependencies = [
- "infinite-ble",
- "tokio",
-]
-
-[[package]]
 name = "infinite-proto"
 version = "0.1.0"
 

@@ -62,19 +62,15 @@ fn band_shape(kind: EqKind) -> Vec<(&'static str, f32, f32, f32)> {
     }
 }
 
-/// Tray glyph: a capsule speaker outline with two drivers, anti-aliased, neutral grey
+/// Tray glyph: infinity sign, anti-aliased, neutral grey
 /// (macOS gets no template image, so it must read on light and dark menu bars).
 fn tray_icon() -> Image {
     const N: u32 = 44;
     let mut px = SharedPixelBuffer::<Rgba8Pixel>::new(N, N);
-    let dist = |x: f32, y: f32, cx: f32, cy: f32| ((x - cx).powi(2) + (y - cy).powi(2)).sqrt();
+    let unit = 24.0 / N as f32;
     for (i, p) in px.make_mut_slice().iter_mut().enumerate() {
-        let (x, y) = ((i as u32 % N) as f32 + 0.5, (i as u32 / N) as f32 + 0.5);
-        // Signed distances (negative inside).
-        let capsule = dist(x.clamp(14.0, 30.0), 22.0, x, y) - 10.0;
-        let outline = capsule.abs() - 1.75;
-        let drivers = (dist(x, y, 14.0, 22.0) - 4.5).min(dist(x, y, 30.0, 22.0) - 4.5);
-        let a = (0.5 - outline.min(drivers)).clamp(0.0, 1.0);
+        let (x, y) = (((i as u32 % N) as f32 + 0.5) * unit, ((i as u32 / N) as f32 + 0.5) * unit);
+        let a = (0.5 - glyph::infinity(x, y, 1.4) / unit).clamp(0.0, 1.0);
         *p = Rgba8Pixel { r: 0x8E, g: 0x8E, b: 0x93, a: (a * 255.0) as u8 };
     }
     Image::from_rgba8(px)

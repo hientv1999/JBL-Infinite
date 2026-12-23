@@ -19,10 +19,10 @@ jobs:
       - name: Linux deps
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libxkbcommon-dev
-      - run: cargo fmt -p infinite-proto -p infinite-ble -p infinite-cli -p infinite --check
+      - run: cargo fmt -p infinite-proto -p infinite-ble -p infinite --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
-      - run: cargo build --release -p infinite -p infinite-cli
+      - run: cargo build --release -p infinite
       - name: Size
         shell: bash
         run: ls -l target/release/infinite* | grep -v '\.d$'
@@ -32,6 +32,4 @@ jobs:
           path: |
             target/release/infinite
             target/release/infinite.exe
-            target/release/infinite-cli
-            target/release/infinite-cli.exe
           if-no-files-found: ignore

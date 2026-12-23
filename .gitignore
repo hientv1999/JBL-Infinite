@@ -1,5 +1,8 @@
 /target
-/dist
+/dist/*
+!/dist/Infinite-windows-x64/
+/dist/Infinite-windows-x64/*
+!/dist/Infinite-windows-x64/Infinite.exe
 # APKs and decompiled vendor code never go in the repo
 /work
 *.apk

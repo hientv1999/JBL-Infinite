@@ -32,8 +32,21 @@ pub fn speaker(x: f32, y: f32, t: f32) -> f32 {
     body.min(ring(8.0)).min(ring(16.0))
 }
 
+/// Infinity sign (two arcs joined by crossing tangents), stroke half-width `t`.
+pub fn infinity(x: f32, y: f32, t: f32) -> f32 {
+    const A: f32 = 5.6; // loop centre offset
+    const R: f32 = 3.6; // loop radius
+    // Symmetric in both axes: solve one quadrant.
+    let (x, y) = ((x - 12.0).abs(), (y - 12.0).abs());
+    let (cos, sin) = (R / A, (1.0 - (R / A).powi(2)).sqrt());
+    let line = seg(x, y, (0.0, 0.0), (A - R * cos, R * sin));
+    let len = (x - A).hypot(y);
+    let d = if A - x > cos * len { line } else { line.min((len - R).abs()) };
+    d - t
+}
+
 /// App icon, `n`×`n` RGBA (straight alpha): rounded square with a warm-to-violet gradient
-/// and a white speaker.
+/// and a white infinity sign.
 pub fn app_icon(n: u32) -> Vec<u8> {
     let unit = 24.0 / n as f32;
     let cover = |d: f32| (0.5 - d / unit).clamp(0.0, 1.0);
@@ -43,9 +56,9 @@ pub fn app_icon(n: u32) -> Vec<u8> {
         // Rounded square 1..23, radius 5.
         let (qx, qy) = ((x - 12.0).abs() - 6.0, (y - 12.0).abs() - 6.0);
         let square = qx.max(0.0).hypot(qy.max(0.0)) + qx.max(qy).min(0.0) - 5.0;
-        // Speaker at 70 % around the centre.
-        let s = 0.7;
-        let glyph = speaker(12.0 + (x - 12.0) / s, 12.0 + (y - 12.0) / s, 0.9) * s;
+        // 82 % around the centre.
+        let s = 0.82;
+        let glyph = infinity(12.0 + (x - 12.0) / s, 12.0 + (y - 12.0) / s, 1.5) * s;
         let g = cover(glyph);
         let t = ((x + y) / 48.0).clamp(0.0, 1.0);
         let mix = |a: f32, b: f32| a + (b - a) * t;

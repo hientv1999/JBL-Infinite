@@ -27,7 +27,6 @@ macOS arm64, release:
 | | |
 |---|---|
 | `infinite` (app) | 3.9 MB |
-| `infinite-cli` | 640 KB |
 | Idle CPU | 0% |
 | Memory (window open) | 28 MB footprint |
 
@@ -37,7 +36,6 @@ How: `opt-level = "z"`, fat LTO, `panic = "abort"`; Slint software renderer with
 
 ```sh
 cargo build --release -p infinite          # tray app
-cargo build --release -p infinite-cli      # test tool
 tools/bundle-macos.sh                      # dist/Infinite.app (needed for the Bluetooth permission prompt)
 ```
 
@@ -55,26 +53,12 @@ tools/bundle-macos.sh                      # dist/Infinite.app (needed for the B
 - Unsigned, so SmartScreen warns on first run: More info › Run anyway.
 - Lives in the notification area; closing the window keeps it running (Quit from the tray menu). Settings: `%APPDATA%\Infinite`.
 
-## CLI
-
-```sh
-infinite-cli scan
-infinite-cli -d "flip 7" info
-infinite-cli eq energetic
-infinite-cli eq custom -3,0,1,2,0,0,4
-infinite-cli boost on
-infinite-cli raw 'AA 11 00'                 # send bytes, dump replies
-```
-
-`-d` matches name, model, PID (hex) or device ID. Run with no arguments for all commands.
-
 ## Layout
 
 | Crate | What |
 |---|---|
 | `crates/proto` | `no_std`, no deps. Frames, model table, EQ, session state machine. |
 | `crates/ble` | btleplug transport: scan, connect, one request in flight, background client. |
-| `crates/cli` | Test tool. |
 | `crates/app` | Slint window + native tray. |
 
 Protocol notes: [docs/PROTOCOL.md](docs/PROTOCOL.md).
