@@ -1,0 +1,1046 @@
+// macOS-style dark UI. Custom controls, no std-widgets and no animations: repaints only on change.
+
+export struct SpeakerRow {
+    name: string,
+    detail: string,
+    supported: bool,
+}
+
+export struct Band {
+    label: string,
+    value: float,
+    min: float,
+    max: float,
+    step: float,
+}
+
+/// White alpha masks drawn in Rust at the display's pixel size (the software renderer samples
+/// images nearest-neighbour). Logical sizes must match `ICON_*` in main.rs.
+export global Icons {
+    in property <image> speaker;
+    in property <image> play;
+    in property <image> pause;
+    in property <image> prev;
+    in property <image> next;
+    in property <image> chevrons;
+    in property <image> check;
+}
+
+global Theme {
+    out property <color> text: #f5f5f7;
+    out property <color> secondary: #a1a1a6;
+    out property <color> card: #222226e6;
+    out property <color> edge: #ffffff14;
+    out property <color> separator: #ffffff1c;
+    out property <color> fill: #ffffff26;
+    out property <color> hover: #ffffff14;
+    out property <color> accent: #0a84ff;
+    out property <color> green: #30d158;
+    out property <color> orange: #ff9f0a;
+    out property <color> red: #ff453a;
+    out property <length> inset: 14px;
+}
+
+export component Tray inherits SystemTrayIcon {
+    in property <string> status: "No speaker";
+    /// Shown next to the icon on macOS (battery).
+    in property <string> label;
+    in property <bool> connected;
+    in property <bool> has-boost;
+    in property <bool> boost;
+    callback open();
+    callback toggle-boost();
+    callback quit();
+
+    /// Drawn in Rust, so no image decoders are linked.
+    in property <image> glyph;
+    icon: glyph;
+    tooltip: "Infinite: " + status;
+    title: label;
+    clicked => { open(); }
+
+    Menu {
+        MenuItem {
+            title: root.status;
+            enabled: false;
+        }
+        MenuItem {
+            title: "Open Infinite…";
+            activated => { root.open(); }
+        }
+        if root.connected && root.has-boost: MenuItem {
+            title: root.boost ? "Turn Playtime Boost off" : "Turn Playtime Boost on";
+            activated => { root.toggle-boost(); }
+        }
+        MenuSeparator { }
+        MenuItem {
+            title: "Quit";
+            activated => { root.quit(); }
+        }
+    }
+}
+
+
+component Label inherits Text {
+    color: Theme.text;
+    vertical-alignment: center;
+    overflow: elide;
+}
+
+component Value inherits Text {
+    color: Theme.secondary;
+    vertical-alignment: center;
+    horizontal-alignment: right;
+}
+
+/// A card of rows under a small caps caption.
+component Section inherits VerticalLayout {
+    in property <string> title;
+    in property <string> trailing;
+    spacing: 6px;
+    if root.title != "": HorizontalLayout {
+        padding-left: Theme.inset;
+        padding-right: Theme.inset;
+        Text {
+            text: root.title;
+            font-size: 11px;
+            font-weight: 600;
+            letter-spacing: 0.6px;
+            color: Theme.secondary;
+            horizontal-stretch: 1;
+        }
+        Text {
+            text: root.trailing;
+            font-size: 11px;
+            color: Theme.secondary;
+        }
+    }
+    Rectangle {
+        background: Theme.card;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: Theme.edge;
+        VerticalLayout {
+            @children
+        }
+    }
+}
+
+/// One row of a card, with a hairline above it unless it is the first.
+component Row inherits VerticalLayout {
+    in property <bool> divider: true;
+    in property <length> row-height: 40px;
+    if root.divider: HorizontalLayout {
+        padding-left: Theme.inset;
+        Rectangle {
+            height: 1px;
+            background: Theme.separator;
+        }
+    }
+    HorizontalLayout {
+        min-height: root.row-height;
+        padding-left: Theme.inset;
+        padding-right: Theme.inset;
+        padding-top: 5px;
+        padding-bottom: 5px;
+        spacing: 10px;
+        @children
+    }
+}
+
+component Toggle inherits Rectangle {
+    in-out property <bool> checked;
+    callback toggled(bool);
+    width: 38px;
+    height: 22px;
+    border-radius: self.height / 2;
+    background: self.checked ? Theme.green : Theme.fill;
+    accessible-role: switch;
+    accessible-checkable: true;
+    accessible-checked: self.checked;
+    accessible-action-default => { self.flip(); }
+
+    function flip() {
+        root.checked = !root.checked;
+        root.toggled(root.checked);
+    }
+
+    Rectangle {
+        x: root.checked ? parent.width - self.width - 2px : 2px;
+        y: 2px;
+        width: parent.height - 4px;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: white;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000059;
+    }
+
+    TouchArea {
+        clicked => { root.flip(); }
+    }
+}
+
+/// Slider whose track covers `minimum`..`maximum`, placed on the shared `scale-min`..`scale-max`
+/// so tracks with different ranges line up (Flip 7: band 1 is −9…+6, others ±6).
+/// The fill runs from `origin` to the value. With `enabled: false` it is a read-only level bar.
+component Slide inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> scale-min: root.minimum;
+    in property <float> scale-max: root.maximum;
+    in property <float> origin: root.minimum;
+    in property <float> step: 0;
+    in property <bool> enabled: true;
+    in-out property <float> value;
+    callback released(float);
+    min-height: 22px;
+    min-width: 60px;
+    horizontal-stretch: 1;
+    accessible-role: slider;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+    accessible-read-only: !root.enabled;
+
+    property <length> knob: root.enabled ? 18px : 0px;
+
+    pure function pos(v: float) -> length {
+        root.knob / 2 + (root.width - root.knob) * (v - root.scale-min) / (root.scale-max - root.scale-min)
+    }
+
+    pure function at(x: length) -> float {
+        snap(Math.max(root.minimum, Math.min(root.maximum,
+            root.scale-min + (x - root.knob / 2) / (root.width - root.knob) * (root.scale-max - root.scale-min))))
+    }
+
+    pure function snap(v: float) -> float {
+        root.step > 0 ? Math.round(v / root.step) * root.step : v
+    }
+
+    Rectangle {
+        x: root.pos(root.minimum);
+        y: (parent.height - self.height) / 2;
+        width: root.pos(root.maximum) - self.x;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.fill;
+    }
+
+    Rectangle {
+        x: Math.min(root.pos(root.origin), root.pos(root.value));
+        y: (parent.height - self.height) / 2;
+        width: Math.abs(root.pos(root.value) - root.pos(root.origin));
+        height: 4px;
+        border-radius: 2px;
+        background: white;
+    }
+
+    if root.enabled: Rectangle {
+        x: root.pos(root.value) - self.width / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: white;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000059;
+    }
+
+    if root.enabled: TouchArea {
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.value = root.at(self.mouse-x);
+            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.released(root.value);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.value = root.at(self.mouse-x);
+            }
+        }
+    }
+}
+
+component TextButton inherits Rectangle {
+    in property <string> text;
+    in property <color> tint: Theme.accent;
+    in property <bool> enabled: true;
+    callback clicked();
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+    accessible-action-default => { root.clicked(); }
+
+    Text {
+        text: root.text;
+        color: root.tint;
+        opacity: !root.enabled ? 0.45 : ta.pressed ? 0.6 : 1;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+
+    ta := TouchArea {
+        enabled: root.enabled;
+        clicked => { root.clicked(); }
+    }
+}
+
+component PillButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    height: 30px;
+    border-radius: self.height / 2;
+    background: Theme.accent;
+    opacity: ta.pressed ? 0.75 : 1;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        Text {
+            text: root.text;
+            color: white;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size;
+    in property <string> label;
+    callback clicked();
+    width: 40px;
+    height: 40px;
+    border-radius: self.width / 2;
+    background: ta.pressed ? Theme.fill : ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+
+    Image {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        width: root.size;
+        height: root.size;
+        source: root.icon;
+        colorize: Theme.text;
+    }
+
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+    }
+}
+
+/// Value with up/down chevrons that opens a menu, like a macOS pop-up button.
+component Picker inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    callback selected(int);
+    border-radius: 6px;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: combobox;
+    accessible-value: root.model[root.current-index];
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 4px;
+        spacing: 4px;
+        Text {
+            text: root.model[root.current-index];
+            color: Theme.secondary;
+            vertical-alignment: center;
+        }
+        VerticalLayout {
+            alignment: center;
+            Image {
+                width: 14px;
+                height: 14px;
+                source: Icons.chevrons;
+                colorize: Theme.secondary;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        clicked => { menu.show(); }
+    }
+
+    menu := PopupWindow {
+        x: root.width - 200px;
+        y: root.height + 4px;
+        width: 200px;
+        Rectangle {
+            background: #2c2c30;
+            border-radius: 9px;
+            border-width: 1px;
+            border-color: #ffffff24;
+            drop-shadow-blur: 14px;
+            drop-shadow-offset-y: 4px;
+            drop-shadow-color: #00000080;
+            VerticalLayout {
+                padding: 5px;
+                for item[i] in root.model: Rectangle {
+                    height: 26px;
+                    border-radius: 5px;
+                    background: t.has-hover ? Theme.accent : transparent;
+                    HorizontalLayout {
+                        padding-left: 6px;
+                        padding-right: 10px;
+                        spacing: 6px;
+                        VerticalLayout {
+                            alignment: center;
+                            Image {
+                                width: 14px;
+                                height: 14px;
+                                source: Icons.check;
+                                colorize: Theme.text;
+                                opacity: i == root.current-index ? 1 : 0;
+                            }
+                        }
+                        Text {
+                            text: item;
+                            color: Theme.text;
+                            vertical-alignment: center;
+                        }
+                    }
+                    t := TouchArea {
+                        clicked => {
+                            root.current-index = i;
+                            root.selected(i);
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// macOS-style segmented control.
+component Segmented inherits Rectangle {
+    in property <[string]> model;
+    in-out property <int> current-index;
+    callback selected(int);
+    height: 28px;
+    horizontal-stretch: 1;
+    border-radius: 8px;
+    background: #ffffff14;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+        for item[i] in root.model: Rectangle {
+            border-radius: 6px;
+            background: i == root.current-index ? #ffffff3d : transparent;
+            accessible-role: tab;
+            accessible-label: item;
+            Text {
+                text: item;
+                color: Theme.text;
+                font-weight: i == root.current-index ? 600 : 400;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            TouchArea {
+                clicked => {
+                    if i != root.current-index {
+                        root.current-index = i;
+                        root.selected(i);
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Battery inherits HorizontalLayout {
+    in property <int> level;
+    in property <bool> charging;
+    spacing: 6px;
+    horizontal-stretch: 0;
+    Text {
+        text: root.level + "%";
+        color: Theme.text;
+        font-size: 15px;
+        vertical-alignment: center;
+    }
+    VerticalLayout {
+        alignment: center;
+        Rectangle {
+            width: 27px;
+            height: 13px;
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: 24px;
+                height: 13px;
+                border-radius: 3.5px;
+                border-width: 1px;
+                border-color: Theme.secondary;
+            }
+            Rectangle {
+                x: 25px;
+                y: 4px;
+                width: 2px;
+                height: 5px;
+                border-radius: 1px;
+                background: Theme.secondary;
+            }
+            Rectangle {
+                x: 2px;
+                y: 2px;
+                width: Math.max(1px, 20px * Math.min(root.level, 100) / 100);
+                height: 9px;
+                border-radius: 2px;
+                background: root.charging ? Theme.green : root.level <= 20 ? Theme.red : Theme.text;
+            }
+        }
+    }
+}
+
+export component Main inherits Window {
+    title: "Infinite";
+    preferred-width: 380px;
+    preferred-height: 680px;
+    min-width: 340px;
+    min-height: 440px;
+    background: #17171b;
+    default-font-size: 13px;
+
+    /// macOS: content runs under a transparent title bar, next to the window buttons.
+    in property <bool> mac-titlebar;
+    in property <image> window-icon;
+    icon: root.window-icon;
+
+    // Discovery
+    in property <bool> scanning;
+    in property <[SpeakerRow]> speakers;
+    in property <int> connecting-row: -1;
+    callback connect(int);
+    callback rescan();
+
+    // Connection
+    in property <bool> connected;
+    in property <bool> connecting;
+    in property <bool> busy;
+    in property <string> error;
+    in-out property <string> name;
+    in-out property <string> name-draft;
+    in property <string> model;
+    /// Percent, or -1 when unknown.
+    in property <int> battery: -1;
+    in property <bool> charging;
+    in property <string> firmware;
+    callback disconnect();
+    callback identify();
+    callback rename(string);
+
+    // Playback
+    in property <bool> has-player;
+    in property <bool> player-control;
+    in property <bool> playing;
+    in-out property <float> volume;
+    in property <float> volume-max: 32;
+    callback play-pause();
+    callback next();
+    callback prev();
+    callback volume-set(int);
+
+    // Sound
+    in property <bool> has-eq;
+    in property <[string]> presets;
+    in-out property <int> preset;
+    /// Show the band sliders (custom curve active, or a speaker without presets).
+    in property <bool> eq-custom;
+    in property <[Band]> bands;
+    /// Shared scale for all bands, so 0 dB lines up when ranges differ.
+    in property <float> eq-min: -6;
+    in property <float> eq-max: 6;
+    callback preset-chosen(int);
+    callback band-set(int, float);
+    in property <bool> has-boost;
+    in-out property <bool> boost;
+    callback boost-set(bool);
+
+    // Multi-speaker
+    in property <bool> has-link;
+    in-out property <int> link;
+    callback link-set(int);
+    in property <bool> has-quality;
+    in-out property <bool> quality;
+    callback quality-set(bool);
+
+    // Speaker settings
+    in property <bool> has-feedback;
+    in-out property <bool> feedback;
+    callback feedback-set(bool);
+    in property <bool> has-timers;
+    in-out property <bool> standby;
+    in-out property <bool> power-off;
+    callback standby-set(bool);
+    callback power-off-set(bool);
+
+    property <string> status: root.connecting ? "Connecting…"
+        : root.connected ? "Connected"
+        : root.scanning ? "Searching…" : "Not connected";
+    property <color> status-color: root.connecting || root.busy || (!root.connected && root.scanning) ? Theme.orange
+        : root.connected ? Theme.green : Theme.secondary;
+
+    // Backdrop: warm top-left, violet bottom-left, teal bottom-right.
+    Rectangle {
+        background: @linear-gradient(160deg, #2b1d16 0%, #18171f 50%, #10191f 100%);
+    }
+    Rectangle {
+        x: -root.width * 0.55;
+        y: -root.width * 0.55;
+        width: root.width * 1.3;
+        height: self.width;
+        background: @radial-gradient(circle, #9a542670 0%, #9a542600 70%);
+    }
+    Rectangle {
+        x: -root.width * 0.6;
+        y: root.height - root.width * 0.6;
+        width: root.width * 1.2;
+        height: self.width;
+        background: @radial-gradient(circle, #5a2f8a59 0%, #5a2f8a00 70%);
+    }
+    Rectangle {
+        x: root.width * 0.3;
+        y: root.height - root.width * 0.55;
+        width: root.width * 1.2;
+        height: self.width;
+        background: @radial-gradient(circle, #13707059 0%, #13707000 70%);
+    }
+
+    // Title band with the status pill.
+    top := Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.mac-titlebar ? 30px : 46px;
+
+        WindowMoveArea {
+            enabled: root.mac-titlebar;
+        }
+
+        HorizontalLayout {
+            padding-left: root.mac-titlebar ? 80px : Theme.inset;
+            padding-right: Theme.inset;
+            padding-top: root.mac-titlebar ? 3px : 10px;
+            padding-bottom: root.mac-titlebar ? 3px : 10px;
+            alignment: start;
+            Rectangle {
+                border-radius: self.height / 2;
+                background: #ffffff14;
+                border-width: 1px;
+                border-color: Theme.edge;
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 12px;
+                    spacing: 7px;
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 7px;
+                            height: 7px;
+                            border-radius: 3.5px;
+                            background: root.status-color;
+                        }
+                    }
+                    // Elsewhere the native title bar already shows the name.
+                    if root.mac-titlebar: Text {
+                        text: "Infinite";
+                        color: Theme.text;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.status;
+                        color: Theme.secondary;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    Flickable {
+        x: 0;
+        y: top.height;
+        width: root.width;
+        height: root.height - top.height;
+
+        VerticalLayout {
+            padding-left: Theme.inset;
+            padding-right: Theme.inset;
+            padding-top: 8px;
+            padding-bottom: 20px;
+            spacing: 20px;
+            alignment: start;
+
+            if root.error != "": Rectangle {
+                background: #ff453a26;
+                border-radius: 10px;
+                border-width: 1px;
+                border-color: #ff453a59;
+                HorizontalLayout {
+                    padding: 10px;
+                    Text {
+                        text: root.error;
+                        color: #ffb4ae;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            // ---- Not connected ----
+            if !root.connected && root.speakers.length == 0: VerticalLayout {
+                min-height: root.height - top.height - 120px;
+                alignment: center;
+                spacing: 8px;
+                HorizontalLayout {
+                    alignment: center;
+                    Image {
+                        width: 72px;
+                        height: 72px;
+                        source: Icons.speaker;
+                        colorize: Theme.secondary;
+                    }
+                }
+                Text {
+                    text: root.scanning ? "Looking for speakers" : "No speakers found";
+                    color: Theme.text;
+                    font-size: 17px;
+                    font-weight: 700;
+                    horizontal-alignment: center;
+                }
+                Text {
+                    text: "Turn on your speaker and keep it nearby.";
+                    color: Theme.secondary;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if !root.scanning: HorizontalLayout {
+                    alignment: center;
+                    padding-top: 10px;
+                    PillButton {
+                        text: "Search Again";
+                        clicked => { root.rescan(); }
+                    }
+                }
+            }
+
+            if !root.connected && root.speakers.length > 0: Section {
+                title: "NEARBY SPEAKERS";
+                trailing: root.scanning ? "Searching…" : "";
+                for s[i] in root.speakers: Row {
+                    divider: i > 0;
+                    row-height: 48px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: s.name;
+                            font-weight: 600;
+                        }
+                        Text {
+                            text: s.detail;
+                            color: Theme.secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                    TextButton {
+                        text: root.connecting-row == i ? "Connecting…" : s.supported ? "Connect" : "Not supported";
+                        tint: s.supported && root.connecting-row != i ? Theme.accent : Theme.secondary;
+                        enabled: s.supported && !root.connecting;
+                        clicked => { root.connect(i); }
+                    }
+                }
+            }
+
+            if !root.connected && root.speakers.length > 0 && !root.scanning: HorizontalLayout {
+                alignment: center;
+                TextButton {
+                    text: "Search Again";
+                    clicked => { root.rescan(); }
+                }
+            }
+
+            // ---- Connected ----
+            if root.connected: HorizontalLayout {
+                padding-left: 4px;
+                padding-right: 4px;
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    horizontal-stretch: 1;
+                    spacing: 2px;
+                    Text {
+                        text: root.name != "" ? root.name : root.model;
+                        color: Theme.text;
+                        font-size: 22px;
+                        font-weight: 700;
+                        overflow: elide;
+                    }
+                    Text {
+                        text: root.model + (root.charging ? " · Charging" : "");
+                        color: Theme.secondary;
+                    }
+                }
+                if root.battery >= 0: Battery {
+                    level: root.battery;
+                    charging: root.charging;
+                }
+            }
+
+            if root.connected && root.has-player: Section {
+                title: "PLAYBACK";
+                Row {
+                    divider: false;
+                    Label {
+                        text: "Status";
+                        horizontal-stretch: 1;
+                    }
+                    Value {
+                        text: root.playing ? "Playing" : "Paused";
+                    }
+                }
+                Row {
+                    Label {
+                        text: "Volume";
+                        min-width: 70px;
+                    }
+                    Slide {
+                        minimum: 0;
+                        maximum: root.volume-max;
+                        step: 1;
+                        enabled: root.player-control;
+                        value <=> root.volume;
+                        released(v) => { root.volume-set(Math.round(v)); }
+                    }
+                    Value {
+                        text: Math.round(root.volume / root.volume-max * 100) + "%";
+                        min-width: 40px;
+                    }
+                }
+                if root.player-control: Row {
+                    HorizontalLayout {
+                        alignment: center;
+                        spacing: 24px;
+                        IconButton {
+                            icon: Icons.prev;
+                            size: 18px;
+                            label: "Previous";
+                            clicked => { root.prev(); }
+                        }
+                        IconButton {
+                            icon: root.playing ? Icons.pause : Icons.play;
+                            size: 24px;
+                            label: root.playing ? "Pause" : "Play";
+                            clicked => { root.play-pause(); }
+                        }
+                        IconButton {
+                            icon: Icons.next;
+                            size: 18px;
+                            label: "Next";
+                            clicked => { root.next(); }
+                        }
+                    }
+                }
+            }
+
+            if root.connected && (root.has-eq || root.has-boost): Section {
+                title: "SOUND";
+                if root.has-eq && root.presets.length > 0: Row {
+                    divider: false;
+                    Label {
+                        text: "Equalizer";
+                        horizontal-stretch: 1;
+                    }
+                    Picker {
+                        model: root.presets;
+                        current-index <=> root.preset;
+                        selected(i) => { root.preset-chosen(i); }
+                    }
+                }
+                if root.has-eq && root.eq-custom: VerticalLayout {
+                    for b[i] in root.bands: Row {
+                        divider: i > 0 || root.presets.length > 0;
+                        row-height: 34px;
+                        Text {
+                            text: b.label;
+                            color: Theme.secondary;
+                            font-size: 12px;
+                            min-width: 34px;
+                            vertical-alignment: center;
+                        }
+                        Slide {
+                            minimum: b.min;
+                            maximum: b.max;
+                            step: b.step;
+                            scale-min: root.eq-min;
+                            scale-max: root.eq-max;
+                            origin: 0;
+                            value <=> b.value;
+                            released(v) => { root.band-set(i, v); }
+                        }
+                        Text {
+                            text: (b.value > 0 ? "+" : "") + Math.round(b.value * 10) / 10;
+                            color: Theme.secondary;
+                            font-size: 12px;
+                            min-width: 32px;
+                            horizontal-alignment: right;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                if root.has-boost: Row {
+                    divider: root.has-eq;
+                    Label {
+                        text: "Playtime Boost";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.boost;
+                        toggled(b) => { root.boost-set(b); }
+                    }
+                }
+            }
+
+            if root.connected && (root.has-link || root.has-quality): Section {
+                title: "MULTI-SPEAKER";
+                if root.has-link: Row {
+                    divider: false;
+                    Segmented {
+                        model: ["Off", "PartyBoost", "Auracast"];
+                        current-index <=> root.link;
+                        selected(i) => { root.link-set(i); }
+                    }
+                }
+                if root.has-quality: Row {
+                    divider: root.has-link;
+                    Label {
+                        text: "High-quality Auracast";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.quality;
+                        toggled(b) => { root.quality-set(b); }
+                    }
+                }
+            }
+
+            if root.connected: Section {
+                title: "SPEAKER";
+                Row {
+                    divider: false;
+                    Label {
+                        text: "Name";
+                    }
+                    if name-input.has-focus: Text {
+                        text: name-input.text.character-count + "/16";
+                        color: name-input.text.character-count > 16 ? Theme.red : Theme.secondary;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    name-input := TextInput {
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: self.has-focus ? Theme.text : Theme.secondary;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: white;
+                        text <=> root.name-draft;
+                        accessible-label: "Speaker name";
+                        accepted => {
+                            if self.text != root.name && self.text != "" {
+                                root.name = self.text;
+                                root.rename(self.text);
+                            }
+                            self.clear-focus();
+                        }
+                        changed has-focus => {
+                            if !self.has-focus {
+                                root.name-draft = root.name;
+                            }
+                        }
+                    }
+                }
+                if root.has-feedback: Row {
+                    Label {
+                        text: "Feedback tones";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.feedback;
+                        toggled(b) => { root.feedback-set(b); }
+                    }
+                }
+                if root.has-timers: Row {
+                    Label {
+                        text: "Auto standby";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.standby;
+                        toggled(b) => { root.standby-set(b); }
+                    }
+                }
+                if root.has-timers: Row {
+                    Label {
+                        text: "Auto power-off";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.power-off;
+                        toggled(b) => { root.power-off-set(b); }
+                    }
+                }
+                Row {
+                    Label {
+                        text: "Find speaker";
+                        horizontal-stretch: 1;
+                    }
+                    TextButton {
+                        text: "Play Sound";
+                        clicked => { root.identify(); }
+                    }
+                }
+                if root.firmware != "": Row {
+                    Label {
+                        text: "Firmware";
+                        horizontal-stretch: 1;
+                    }
+                    Value {
+                        text: root.firmware;
+                    }
+                }
+            }
+
+            if root.connected: Section {
+                Row {
+                    divider: false;
+                    TextButton {
+                        horizontal-stretch: 1;
+                        text: "Disconnect";
+                        tint: Theme.red;
+                        clicked => { root.disconnect(); }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/proto", "crates/ble", "crates/cli", "crates/app"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+rust-version = "1.95"
+
+[workspace.dependencies]
+infinite-proto = { path = "crates/proto" }
+infinite-ble = { path = "crates/ble" }
+
+# Size first, then speed: fat LTO, one codegen unit, no unwinding, stripped.
+[profile.release]
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+incremental = false
+
+# The pixel loops are the only hot path; keep them fast.
+[profile.release.package.i-slint-renderer-software]
+opt-level = "s"
+
+# Drops ICU line/word-break dictionaries (~3 MB) that Slint always enables. See vendor/README.md.
+[patch.crates-io]
+parley_engine = { path = "vendor/parley_engine" }

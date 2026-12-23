@@ -1,0 +1,7 @@
+/target
+/dist
+# APKs and decompiled vendor code never go in the repo
+/work
+*.apk
+*.xapk
+.DS_Store

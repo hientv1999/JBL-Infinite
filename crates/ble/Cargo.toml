@@ -1,0 +1,13 @@
+[package]
+name = "infinite-ble"
+description = "BLE transport for infinite-proto (btleplug)"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+infinite-proto.workspace = true
+btleplug = "0.13.7"
+tokio = { version = "1.53", default-features = false, features = ["rt", "time", "sync", "macros"] }
+futures-util = { version = "0.3", default-features = false }

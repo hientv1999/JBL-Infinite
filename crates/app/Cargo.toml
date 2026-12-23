@@ -1,0 +1,16 @@
+[package]
+name = "infinite"
+description = "Tray app for JBL portable speakers"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+publish = false
+
+[dependencies]
+infinite-ble.workspace = true
+slint = { version = "1.19.1", default-features = false, features = ["std", "compat-1-2", "unstable-winit-030", "renderer-software", "system-tray"] }
+
+[build-dependencies]
+slint-build = "1.19.1"
+winresource = { version = "0.1.34", default-features = false }

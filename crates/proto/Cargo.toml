@@ -1,0 +1,9 @@
+[package]
+name = "infinite-proto"
+description = "JBL speaker BLE protocol codec: legacy AA frames and Protocol 4. No dependencies, no I/O."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
