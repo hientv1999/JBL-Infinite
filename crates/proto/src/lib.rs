@@ -12,6 +12,7 @@ pub mod eq;
 pub mod frame;
 pub mod info;
 pub mod legacy;
+pub mod light;
 pub mod model;
 pub mod session;
 pub mod v5;

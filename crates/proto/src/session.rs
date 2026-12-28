@@ -9,6 +9,7 @@ use crate::eq::{self, EqState, cat};
 use crate::frame::{Frame, FrameDecoder};
 use crate::info::{self, Battery, Token};
 use crate::legacy as op;
+use crate::light::{self, Kit, Light};
 use crate::model::{EqKind, Model, Proto, feat, legacy_player_control, lookup};
 use crate::v5;
 
@@ -24,6 +25,7 @@ pub mod cap {
     pub const QUALITY: u16 = 1 << 7;
     pub const STANDBY: u16 = 1 << 8;
     pub const POWER_OFF: u16 = 1 << 9;
+    pub const SOURCE: u16 = 1 << 10;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -36,7 +38,12 @@ pub struct State {
     pub battery: Option<Battery>,
     /// 0 none, 1 left, 2 right.
     pub channel: Option<u8>,
+    /// 0 none, 1 Bluetooth, 2 AUX, 3 receiver, 4 FM, 5 DAB.
     pub audio_source: Option<u8>,
+    pub mac: Option<[u8; 6]>,
+    /// Linked source devices.
+    pub linked: Option<u8>,
+    pub auracast_support: Option<bool>,
     pub feedback: Option<bool>,
     pub playtime_boost: Option<bool>,
     pub auracast_quality: Option<bool>,
@@ -49,6 +56,7 @@ pub struct State {
     pub auto_power_off: Option<(bool, u16)>,
     /// Minutes powered on, minutes playing.
     pub usage: Option<(u32, u32)>,
+    pub light: Light,
     /// [`cap`] bits the speaker rejected.
     pub unsupported: u16,
 }
@@ -68,8 +76,12 @@ pub enum Action {
     EqPreset(u8),
     /// Custom gains, one per band.
     EqCustom(Vec<f32>),
-    /// Player status (playing, volume); cheap enough to poll.
+    /// Player status (playing, volume, audio source); cheap enough to poll.
     ReadPlayer,
+    /// Info that changes while connected (source, linked devices, usage), for when a UI opens.
+    ReadInfo,
+    /// Power-on and playing time; cheap enough to poll each minute.
+    ReadUsage,
     Volume(u8),
     Play(bool),
     Next,
@@ -78,6 +90,17 @@ pub enum Action {
     LinkMode(u8),
     AutoStandby(bool, u16),
     AutoPowerOff(bool, u16),
+    LightOn(bool),
+    /// A [`light::effect`] ID.
+    LightEffect(u8),
+    /// 0–100.
+    LightBrightness(u8),
+    /// 0–100.
+    LightTemperature(u8),
+    /// Palette 1–4.
+    LightPreset(u8),
+    /// Colour cycle, RGB.
+    LightColor(bool, [u8; 3]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -138,6 +161,7 @@ pub enum Commit {
     Eq(EqState),
     AutoStandby(bool, u16),
     AutoPowerOff(bool, u16),
+    Light(Light),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -212,7 +236,12 @@ impl Session {
         self.state.unsupported & c == 0
     }
 
-    /// Whether play/volume can be set. Status can still be read (`A8`) where this is false.
+    /// Light controls, for V5 models with lights.
+    pub fn light_kit(&self) -> Option<Kit> {
+        self.model.filter(|m| self.is_v5() && m.has(feat::LIGHT)).and_then(|m| light::kit(m.pid))
+    }
+
+    /// Whether play/volume can be read and set. Where false, `A8` replies are fixed values.
     pub fn player_control(&self) -> bool {
         self.supported(cap::PLAYER) && (self.is_v5() || legacy_player_control(self.eq_kind()))
     }
@@ -267,10 +296,22 @@ impl Session {
         }
     }
 
+    /// All info tokens (one `12` per token, so wait for the stragglers).
+    fn dev_info_legacy(&self) -> Request {
+        let mut r = self.legacy(op::REQ_DEV_INFO, &[], &[op::RET_DEV_INFO], 0, Commit::None);
+        r.settle_ms = 250;
+        r
+    }
+
+    fn usage_legacy(&self) -> Option<Request> {
+        let p = [2, op::usage::PLAYBACK, op::usage::POWER_ON];
+        (self.may(feat::USAGE) && self.supported(cap::USAGE))
+            .then(|| self.legacy(op::REQ_USAGE, &p, &[op::RET_USAGE], cap::USAGE, Commit::None))
+    }
+
     fn read_player_legacy(&self) -> Option<Request> {
         let p = [op::player::PLAY_PAUSE, op::player::SKIP, op::player::VOLUME];
-        self.supported(cap::PLAYER)
-            .then(|| self.legacy(op::REQ_PLAYER, &p, &[op::RET_PLAYER], cap::PLAYER, Commit::None))
+        self.player_control().then(|| self.legacy(op::REQ_PLAYER, &p, &[op::RET_PLAYER], cap::PLAYER, Commit::None))
     }
 
     fn eq_commit(&self, active: u8, custom: Option<Vec<f32>>) -> Commit {
@@ -282,9 +323,7 @@ impl Session {
         let mut v = Vec::new();
         match a {
             Action::Refresh => {
-                let mut info = self.legacy(op::REQ_DEV_INFO, &[], &[op::RET_DEV_INFO], 0, Commit::None);
-                info.settle_ms = 250;
-                v.push(info);
+                v.push(self.dev_info_legacy());
                 v.push(self.legacy(op::REQ_VER, &[], &[op::RET_VER], 0, Commit::None));
                 if self.state.serial.is_none() && self.supported(cap::SERIAL) {
                     v.push(self.legacy(op::REQ_SERIAL, &[], &[op::RET_SERIAL], cap::SERIAL, Commit::None));
@@ -297,16 +336,25 @@ impl Session {
                     v.push(self.legacy(op::REQ_BOOST, &[], &[op::RET_BOOST], cap::BOOST, Commit::None));
                 }
                 v.extend(self.read_player_legacy());
-                if self.may(feat::USAGE) && self.supported(cap::USAGE) {
-                    let p = [2, op::usage::PLAYBACK, op::usage::POWER_ON];
-                    v.push(self.legacy(op::REQ_USAGE, &p, &[op::RET_USAGE], cap::USAGE, Commit::None));
-                }
+                v.extend(self.usage_legacy());
             }
+            Action::ReadInfo => {
+                v.push(self.dev_info_legacy());
+                v.extend(self.usage_legacy());
+            }
+            Action::ReadUsage => v.extend(self.usage_legacy()),
             Action::Battery => {
                 v.push(self.legacy(op::REQ_DEV_INFO_TOKEN, &[0, 0x44], &[op::RET_DEV_INFO], 0, Commit::None));
             }
             Action::ReadEq => v.extend(self.read_eq_legacy()),
-            Action::ReadPlayer => v.extend(self.read_player_legacy()),
+            Action::ReadPlayer => {
+                v.extend(self.read_player_legacy());
+                // Changes with playback but isn't pushed (Flip 7), so poll the one token.
+                if self.state.audio_source.is_some() && self.supported(cap::SOURCE) {
+                    let token = [0, 0x47];
+                    v.push(self.legacy(op::REQ_DEV_INFO_TOKEN, &token, &[op::RET_DEV_INFO], cap::SOURCE, Commit::None));
+                }
+            }
             Action::Rename(name) => {
                 let name = trunc_name(name);
                 let mut p = vec![0, 0xC1, name.len() as u8];
@@ -393,6 +441,12 @@ impl Session {
             }
             // Not available over BLE on legacy speakers.
             Action::AutoStandby(..) | Action::AutoPowerOff(..) => {}
+            Action::LightOn(_)
+            | Action::LightEffect(_)
+            | Action::LightBrightness(_)
+            | Action::LightTemperature(_)
+            | Action::LightPreset(_)
+            | Action::LightColor(..) => {}
         }
         v
     }
@@ -402,7 +456,7 @@ impl Session {
         let mut v = Vec::new();
         match a {
             Action::Refresh => {
-                v.push(self.v5_get(&[f::DEVICE_NAME, f::FIRMWARE, f::SERIAL, f::BATTERY, f::COLOR_ID]));
+                v.push(self.v5_get(&[f::DEVICE_NAME, f::FIRMWARE, f::SERIAL, f::BATTERY, f::COLOR_ID, f::MAC]));
                 let ids = [
                     f::FEEDBACK_TONE,
                     f::PLAYTIME_BOOST,
@@ -415,9 +469,13 @@ impl Session {
                 ];
                 v.push(self.v5_get(&ids));
                 v.extend(self.v5_requests(&Action::ReadEq));
+                v.extend(self.read_light());
             }
             Action::Battery => v.push(self.v5_get(&[f::BATTERY])),
             Action::ReadPlayer => v.push(self.v5_get(&[f::AUDIO_VOLUME, f::AUDIO_PLAYING])),
+            Action::ReadInfo => v.push(self.v5_get(&[f::DEVICE_NAME, f::BATTERY, f::PARTY_ROLE])),
+            // TotalPlaybackTime (`1008`) unit unknown.
+            Action::ReadUsage => {}
             // The EQ comes back as a notification.
             Action::ReadEq => v.push(self.v5_set(f::EQ_QUERY, &[0xFF], cap::EQ, Commit::None)),
             Action::Rename(name) => {
@@ -479,8 +537,77 @@ impl Session {
                 let commit = Commit::AutoPowerOff(*on, *s);
                 v.push(self.v5_set(f::AUTO_POWER_OFF, &v5::timer_value(*on, *s), cap::POWER_OFF, commit));
             }
+            Action::LightOn(_)
+            | Action::LightEffect(_)
+            | Action::LightBrightness(_)
+            | Action::LightTemperature(_)
+            | Action::LightPreset(_)
+            | Action::LightColor(..) => v.extend(self.set_light(a)),
         }
         v
+    }
+
+    fn read_light(&self) -> Option<Request> {
+        use v5::feat as f;
+        let k = self.light_kit()?;
+        let mut ids = Vec::new();
+        ids.push(if k.on_via_brightness { f::LIGHT_BRIGHTNESS } else { f::LIGHT_STATUS });
+        ids.push(f::LIGHT_SHOW);
+        if k.brightness && !k.on_via_brightness {
+            ids.push(f::LIGHT_BRIGHTNESS);
+        }
+        if k.temperature {
+            ids.push(f::LIGHT_TEMPERATURE);
+        }
+        if k.presets {
+            ids.push(f::LIGHT_PRESET);
+        }
+        if k.color {
+            ids.push(f::LIGHT_COLOR);
+        }
+        Some(self.v5_get(&ids))
+    }
+
+    fn set_light(&self, a: &Action) -> Option<Request> {
+        use v5::feat as f;
+        let k = self.light_kit()?;
+        let mut l = self.state.light;
+        let (id, value) = match *a {
+            Action::LightOn(on) => {
+                l.on = Some(on);
+                if k.on_via_brightness {
+                    (f::LIGHT_BRIGHTNESS, light::level_byte(on, l.brightness))
+                } else {
+                    (f::LIGHT_STATUS, light::status_byte(on))
+                }
+            }
+            Action::LightEffect(e) => {
+                l.effect = Some(e);
+                (f::LIGHT_SHOW, e)
+            }
+            Action::LightBrightness(b) if k.brightness => {
+                l.brightness = Some(b.min(100));
+                if k.on_via_brightness {
+                    l.on = Some(true);
+                }
+                (f::LIGHT_BRIGHTNESS, light::level_byte(true, l.brightness))
+            }
+            Action::LightTemperature(t) if k.temperature => {
+                l.temperature = Some(t.min(100));
+                (f::LIGHT_TEMPERATURE, light::level_byte(true, l.temperature))
+            }
+            Action::LightPreset(p) if k.presets => {
+                l.preset = Some(p);
+                (f::LIGHT_PRESET, p)
+            }
+            Action::LightColor(cycle, rgb) if k.color => {
+                l.color = Some((cycle, rgb));
+                let [r, g, b] = rgb;
+                return Some(self.v5_set(f::LIGHT_COLOR, &[cycle as u8, r, g, b], 0, Commit::Light(l)));
+            }
+            _ => return None,
+        };
+        Some(self.v5_set(id, &[value], 0, Commit::Light(l)))
     }
 
     // ---- incoming ----
@@ -516,6 +643,7 @@ impl Session {
             Commit::Eq(e) => s.eq = Some(e),
             Commit::AutoStandby(on, t) => s.auto_standby = Some((on, t)),
             Commit::AutoPowerOff(on, t) => s.auto_power_off = Some((on, t)),
+            Commit::Light(l) => s.light = l,
         }
         true
     }
@@ -546,6 +674,9 @@ impl Session {
                             Token::Channel(c) => s.channel = Some(c),
                             Token::AudioSource(x) => s.audio_source = Some(x),
                             Token::Firmware(v) => s.firmware = Some(v),
+                            Token::Mac(m) => s.mac = Some(m),
+                            Token::LinkedDevices(n) => s.linked = Some(n),
+                            Token::AuracastSupport(b) => s.auracast_support = Some(b),
                             _ => {}
                         }
                     }
@@ -604,6 +735,7 @@ impl Session {
         if !matches!(m.cmd, v5::GET | v5::NOTIFY) || !m.status().is_some_and(v5::Status::ok) {
             return;
         }
+        let on_via_brightness = self.light_kit().is_some_and(|k| k.on_via_brightness);
         let s = &mut self.state;
         let before = s.clone();
         for (id, v) in m.features() {
@@ -617,6 +749,7 @@ impl Session {
                 f::SERIAL => s.serial = Some(String::from_utf8_lossy(v).into_owned()),
                 f::FIRMWARE if !v.is_empty() => s.firmware = Some(info::version(v)),
                 f::COLOR_ID => s.color = b0,
+                f::MAC => s.mac = v.try_into().ok(),
                 f::BATTERY => s.battery = b0.map(Battery::from_byte),
                 f::FEEDBACK_TONE => s.feedback = b0.map(|b| b & 0x80 != 0),
                 f::PLAYTIME_BOOST => s.playtime_boost = b0.map(|b| b == 1),
@@ -628,6 +761,29 @@ impl Session {
                 f::PARTY_ROLE => s.role = b0,
                 f::EQ_INFO => s.eq = eq::parse_v5_parametric(v).or(s.eq.take()),
                 f::EQ_PORTABLE_SET => s.eq = eq::parse_v5_quantized(v).or(s.eq.take()),
+                f::LIGHT_STATUS if !on_via_brightness => {
+                    if let Some(on) = b0.and_then(light::parse_status) {
+                        s.light.on = Some(on);
+                    }
+                }
+                f::LIGHT_SHOW => s.light.effect = b0,
+                f::LIGHT_BRIGHTNESS => {
+                    if let Some((on, level)) = b0.map(light::parse_level) {
+                        if on_via_brightness {
+                            s.light.on = Some(on);
+                        }
+                        s.light.brightness = level.or(s.light.brightness);
+                    }
+                }
+                f::LIGHT_TEMPERATURE => {
+                    s.light.temperature = b0.and_then(|b| light::parse_level(b).1).or(s.light.temperature)
+                }
+                f::LIGHT_PRESET => s.light.preset = b0,
+                f::LIGHT_COLOR => {
+                    if let [c, r, g, b, ..] = *v {
+                        s.light.color = Some((c == 1, [r, g, b]));
+                    }
+                }
                 _ => {}
             }
         }
@@ -692,12 +848,41 @@ mod tests {
         let s = Session::new(Some(0x2107), Proto::Legacy);
         assert!(!s.player_control());
         assert!(s.requests(&Action::Volume(10)).is_empty());
-        // Status is still read.
-        let read = [0xAA, op::REQ_PLAYER, 3, 1, 2, 3];
-        assert!(s.requests(&Action::Refresh).iter().any(|r| r.writes[0] == read));
-        assert_eq!(s.requests(&Action::ReadPlayer)[0].writes[0], read);
+        // Its `A6` is fixed (`01 01 01 02 01 01 03 01 0F` whatever the phone's volume), so it isn't read.
+        assert!(!s.requests(&Action::Refresh).iter().any(|r| r.writes[0][1] == op::REQ_PLAYER));
+        assert!(s.requests(&Action::ReadPlayer).is_empty());
+    }
+
+    #[test]
+    fn source_polled_once_known() {
+        let mut s = Session::new(Some(0x2107), Proto::Legacy);
+        assert!(s.requests(&Action::ReadPlayer).is_empty());
+        // Captured from a Flip 7 playing over Bluetooth.
+        s.feed(&[0xAA, 0x12, 0x03, 0x00, 0x47, 0x01], &mut Vec::new());
+        assert_eq!(s.state.audio_source, Some(1));
+        let r = s.requests(&Action::ReadPlayer);
+        assert_eq!(r[0].writes[0], [0xAA, op::REQ_DEV_INFO_TOKEN, 2, 0, 0x47]);
         // Charge 5 (bass/mid/treble era) still gets it.
         assert_eq!(Session::new(Some(0x2040), Proto::Legacy).requests(&Action::Volume(10)).len(), 1);
+    }
+
+    #[test]
+    fn info_tokens_and_read_info() {
+        let mut s = Session::new(Some(0x2107), Proto::Legacy);
+        let mut inc = Vec::new();
+        for n in [
+            &[0xAA, 0x12, 0x08, 0x00, 0x48, 1, 2, 3, 4, 5, 6][..],
+            &[0xAA, 0x12, 0x03, 0x00, 0x45, 0x02],
+            &[0xAA, 0x12, 0x03, 0x00, 0x4C, 0x01],
+            &[0xAA, 0x12, 0x03, 0x00, 0x47, 0x01],
+        ] {
+            s.feed(n, &mut inc);
+        }
+        let st = &s.state;
+        assert_eq!(st.mac, Some([1, 2, 3, 4, 5, 6]));
+        assert_eq!((st.linked, st.auracast_support, st.audio_source), (Some(2), Some(true), Some(1)));
+        let r = s.requests(&Action::ReadInfo);
+        assert_eq!(r.iter().map(|q| q.writes[0][1]).collect::<Vec<_>>(), [op::REQ_DEV_INFO, op::REQ_USAGE]);
     }
 
     #[test]
@@ -738,5 +923,51 @@ mod tests {
         let pk = v5::packets(v5::DIRECT, v5::NOTIFY, &body, 180);
         let (fed, _) = feed(&mut s, &pk[0]);
         assert_eq!(fed.write_back, v5::packets(v5::DIRECT, v5::TO_DEVICE, &[0x02, 0x00, 0, 0], 180));
+    }
+
+    /// A V5 GET reply: status OK, then features.
+    fn v5_reply(items: &[(u16, &[u8])]) -> Vec<u8> {
+        let mut body = vec![0, 0];
+        body.extend(v5::set(items));
+        v5::packets(v5::DIRECT, v5::GET, &body, 500).remove(0)
+    }
+
+    #[test]
+    fn xtreme5_light() {
+        use v5::feat as f;
+        let mut s = Session::new(Some(light::XTREME_5), Proto::V5);
+        let r = s.requests(&Action::Refresh);
+        let want = v5::get(&[f::LIGHT_STATUS, f::LIGHT_SHOW, f::LIGHT_COLOR]);
+        assert!(r.iter().any(|q| q.writes[0].ends_with(&want)));
+        let pk = v5_reply(&[(f::LIGHT_STATUS, &[0x90]), (f::LIGHT_SHOW, &[0x89]), (f::LIGHT_COLOR, &[1, 0xFF, 0, 0])]);
+        feed(&mut s, &pk);
+        let l = s.state.light;
+        assert_eq!((l.on, l.effect, l.color), (Some(true), Some(0x89), Some((true, [0xFF, 0, 0]))));
+        let r = s.requests(&Action::LightOn(false));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_STATUS, &[0x10])])));
+        let r = s.requests(&Action::LightColor(false, [0, 0x80, 0xFF]));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_COLOR, &[0, 0, 0x80, 0xFF])])));
+        // No brightness on Xtreme 5.
+        assert!(s.requests(&Action::LightBrightness(50)).is_empty());
+    }
+
+    #[test]
+    fn grip_light_on_via_brightness() {
+        use v5::feat as f;
+        let mut s = Session::new(Some(light::GRIP), Proto::V5);
+        feed(&mut s, &v5_reply(&[(f::LIGHT_BRIGHTNESS, &[0xB2]), (f::LIGHT_STATUS, &[0x00])]));
+        assert_eq!((s.state.light.on, s.state.light.brightness), (Some(true), Some(50)));
+        let r = s.requests(&Action::LightOn(false));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_BRIGHTNESS, &[0x32])])));
+        let r = s.requests(&Action::LightPreset(3));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_PRESET, &[3])])));
+    }
+
+    #[test]
+    fn no_light_requests_without_lights() {
+        let s = Session::new(Some(0x2107), Proto::Legacy);
+        assert!(s.requests(&Action::LightOn(true)).is_empty());
+        let s = Session::new(Some(0x214E), Proto::V5);
+        assert!(s.light_kit().is_none());
     }
 }

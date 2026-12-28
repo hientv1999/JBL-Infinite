@@ -35,6 +35,12 @@ pub mod feat {
     pub const EQ_PORTABLE_INFO: u16 = 0x0E7E;
     pub const EQ_PORTABLE_SET: u16 = 0x0E7F;
     pub const TOTAL_PLAYBACK: u16 = 0x1008;
+    pub const LIGHT_STATUS: u16 = 0x0D00;
+    pub const LIGHT_SHOW: u16 = 0x0D40;
+    pub const LIGHT_BRIGHTNESS: u16 = 0x0D41;
+    pub const LIGHT_TEMPERATURE: u16 = 0x0D42;
+    pub const LIGHT_PRESET: u16 = 0x0D46;
+    pub const LIGHT_COLOR: u16 = 0x0D80;
     pub const AURACAST_MODE: u16 = 0x2004;
     pub const AURACAST_QUALITY: u16 = 0x2005;
     pub const PLAYTIME_BOOST: u16 = 0x2006;

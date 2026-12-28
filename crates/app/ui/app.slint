@@ -6,6 +6,13 @@ export struct SpeakerRow {
     supported: bool,
 }
 
+export struct InfoRow {
+    label: string,
+    value: string,
+    /// Indented detail of the row above.
+    sub: bool,
+}
+
 export struct Band {
     label: string,
     value: float,
@@ -265,6 +272,94 @@ component Slide inherits Rectangle {
     }
 }
 
+// Vertical slider; top = scale-max.
+component VSlide inherits Rectangle {
+    in property <float> minimum: 0;
+    in property <float> maximum: 1;
+    in property <float> scale-min: root.minimum;
+    in property <float> scale-max: root.maximum;
+    in property <float> origin: root.minimum;
+    in property <float> step: 0;
+    in-out property <float> value;
+    callback released(float);
+    min-width: 22px;
+    min-height: 120px;
+    vertical-stretch: 1;
+    accessible-role: slider;
+    accessible-value: root.value;
+    accessible-value-minimum: root.minimum;
+    accessible-value-maximum: root.maximum;
+
+    property <length> knob: 18px;
+
+    pure function pos(v: float) -> length {
+        root.knob / 2 + (root.height - root.knob) * (root.scale-max - v) / (root.scale-max - root.scale-min)
+    }
+
+    pure function at(y: length) -> float {
+        snap(Math.max(root.minimum, Math.min(root.maximum,
+            root.scale-max - (y - root.knob / 2) / (root.height - root.knob) * (root.scale-max - root.scale-min))))
+    }
+
+    pure function snap(v: float) -> float {
+        root.step > 0 ? Math.round(v / root.step) * root.step : v
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.pos(root.maximum);
+        width: 4px;
+        height: root.pos(root.minimum) - self.y;
+        border-radius: 2px;
+        background: Theme.fill;
+    }
+
+    // 0 dB tick
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.pos(root.origin) - 0.5px;
+        width: 12px;
+        height: 1px;
+        background: Theme.secondary;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: Math.min(root.pos(root.origin), root.pos(root.value));
+        width: 4px;
+        height: Math.abs(root.pos(root.value) - root.pos(root.origin));
+        border-radius: 2px;
+        background: white;
+    }
+
+    Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: root.pos(root.value) - self.height / 2;
+        width: root.knob;
+        height: root.knob;
+        border-radius: self.width / 2;
+        background: white;
+        drop-shadow-blur: 2px;
+        drop-shadow-offset-y: 1px;
+        drop-shadow-color: #00000059;
+    }
+
+    TouchArea {
+        pointer-event(e) => {
+            if e.button == PointerEventButton.left && e.kind == PointerEventKind.down {
+                root.value = root.at(self.mouse-y);
+            } else if e.button == PointerEventButton.left && e.kind == PointerEventKind.up {
+                root.released(root.value);
+            }
+        }
+        moved => {
+            if self.pressed {
+                root.value = root.at(self.mouse-y);
+            }
+        }
+    }
+}
+
 component TextButton inherits Rectangle {
     in property <string> text;
     in property <color> tint: Theme.accent;
@@ -464,6 +559,30 @@ component Segmented inherits Rectangle {
     }
 }
 
+component Swatches inherits Rectangle {
+    in property <[color]> model;
+    in property <int> current: -1;
+    callback selected(int);
+    min-height: 24px;
+    horizontal-stretch: 1;
+    HorizontalLayout {
+        spacing: 8px;
+        alignment: start;
+        for c[i] in root.model: Rectangle {
+            width: 24px;
+            height: 24px;
+            border-radius: self.width / 2;
+            background: c;
+            border-width: i == root.current ? 2px : 0px;
+            border-color: white;
+            accessible-role: button;
+            TouchArea {
+                clicked => { root.selected(i); }
+            }
+        }
+    }
+}
+
 component Battery inherits HorizontalLayout {
     in property <int> level;
     in property <bool> charging;
@@ -541,13 +660,16 @@ export component Main inherits Window {
     /// Percent, or -1 when unknown.
     in property <int> battery: -1;
     in property <bool> charging;
-    in property <string> firmware;
+    /// "About this speaker": only what the speaker reported.
+    in property <[InfoRow]> info;
     callback disconnect();
     callback identify();
     callback rename(string);
 
     // Playback
     in property <bool> has-player;
+    /// Audio source name, empty when unknown.
+    in property <string> source;
     in property <bool> player-control;
     in property <bool> playing;
     in-out property <float> volume;
@@ -580,6 +702,30 @@ export component Main inherits Window {
     in property <bool> has-quality;
     in-out property <bool> quality;
     callback quality-set(bool);
+
+    in property <bool> has-light;
+    in-out property <bool> light-on;
+    callback light-set(bool);
+    in property <[string]> light-effects;
+    in-out property <int> light-effect;
+    callback light-effect-chosen(int);
+    in property <bool> has-light-brightness;
+    in-out property <float> light-brightness;
+    callback light-brightness-set(float);
+    in property <bool> has-light-temp;
+    in-out property <float> light-temp;
+    callback light-temp-set(float);
+    in property <bool> has-light-preset;
+    in-out property <int> light-preset;
+    callback light-preset-chosen(int);
+    in property <bool> has-light-color;
+    in-out property <bool> light-cycle;
+    callback light-cycle-set(bool);
+    // Dimmed: colour has no effect (cycle on, or an effect with its own colours).
+    in property <bool> light-color-off;
+    in property <[color]> swatches;
+    in property <int> light-color: -1;
+    callback light-color-chosen(int);
 
     // Speaker settings
     in property <bool> has-feedback;
@@ -676,6 +822,8 @@ export component Main inherits Window {
     }
 
     Flickable {
+        // Wheel/trackpad only; drag-to-pan would steal the EQ sliders.
+        mouse-drag-pan-enabled: false;
         x: 0;
         y: top.height;
         width: root.width;
@@ -779,35 +927,64 @@ export component Main inherits Window {
             }
 
             // ---- Connected ----
-            if root.connected: HorizontalLayout {
+            // Name gets its own line so the controls don't cut it short.
+            if root.connected: VerticalLayout {
                 padding-left: 4px;
                 padding-right: 4px;
-                spacing: 12px;
-                VerticalLayout {
-                    alignment: center;
-                    horizontal-stretch: 1;
-                    spacing: 2px;
-                    Text {
-                        text: root.name != "" ? root.name : root.model;
-                        color: Theme.text;
-                        font-size: 22px;
-                        font-weight: 700;
-                        overflow: elide;
-                    }
+                spacing: 4px;
+                Text {
+                    text: root.name != "" ? root.name : root.model;
+                    color: Theme.text;
+                    font-size: 22px;
+                    font-weight: 700;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 12px;
                     Text {
                         text: root.model + (root.charging ? " · Charging" : "");
                         color: Theme.secondary;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        overflow: elide;
                     }
-                }
-                if root.battery >= 0: Battery {
-                    level: root.battery;
-                    charging: root.charging;
+                    if root.battery >= 0: Battery {
+                        level: root.battery;
+                        charging: root.charging;
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        Rectangle {
+                            height: 26px;
+                            border-radius: self.height / 2;
+                            background: #ff453a29;
+                            accessible-role: button;
+                            accessible-label: "Disconnect";
+                            accessible-action-default => { root.disconnect(); }
+                            HorizontalLayout {
+                                padding-left: 11px;
+                                padding-right: 11px;
+                                Text {
+                                    text: "Disconnect";
+                                    color: Theme.red;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                    opacity: disconnect-ta.pressed ? 0.6 : 1;
+                                }
+                            }
+                            disconnect-ta := TouchArea {
+                                clicked => { root.disconnect(); }
+                            }
+                        }
                 }
             }
+            }
 
-            if root.connected && root.has-player: Section {
+            if root.connected && (root.has-player || root.source != ""): Section {
                 title: "PLAYBACK";
-                Row {
+                // Only where play state is known to be reported (Flip 7 always says "playing").
+                if root.player-control: Row {
                     divider: false;
                     Label {
                         text: "Status";
@@ -817,7 +994,18 @@ export component Main inherits Window {
                         text: root.playing ? "Playing" : "Paused";
                     }
                 }
-                Row {
+                if root.source != "": Row {
+                    divider: root.player-control;
+                    Label {
+                        text: "Audio source";
+                        horizontal-stretch: 1;
+                    }
+                    Value {
+                        text: root.source;
+                    }
+                }
+                if root.has-player: Row {
+                    divider: root.player-control || root.source != "";
                     Label {
                         text: "Volume";
                         min-width: 70px;
@@ -875,18 +1063,19 @@ export component Main inherits Window {
                         selected(i) => { root.preset-chosen(i); }
                     }
                 }
-                if root.has-eq && root.eq-custom: VerticalLayout {
-                    for b[i] in root.bands: Row {
-                        divider: i > 0 || root.presets.length > 0;
-                        row-height: 34px;
+                if root.has-eq && root.eq-custom: Row {
+                    divider: root.presets.length > 0;
+                    row-height: 200px;
+                    for b[i] in root.bands: VerticalLayout {
+                        spacing: 4px;
+                        horizontal-stretch: 1;
                         Text {
-                            text: b.label;
+                            text: (b.value > 0 ? "+" : "") + Math.round(b.value * 10) / 10;
                             color: Theme.secondary;
-                            font-size: 12px;
-                            min-width: 34px;
-                            vertical-alignment: center;
+                            font-size: 11px;
+                            horizontal-alignment: center;
                         }
-                        Slide {
+                        VSlide {
                             minimum: b.min;
                             maximum: b.max;
                             step: b.step;
@@ -897,12 +1086,10 @@ export component Main inherits Window {
                             released(v) => { root.band-set(i, v); }
                         }
                         Text {
-                            text: (b.value > 0 ? "+" : "") + Math.round(b.value * 10) / 10;
+                            text: b.label;
                             color: Theme.secondary;
-                            font-size: 12px;
-                            min-width: 32px;
-                            horizontal-alignment: right;
-                            vertical-alignment: center;
+                            font-size: 11px;
+                            horizontal-alignment: center;
                         }
                     }
                 }
@@ -915,6 +1102,95 @@ export component Main inherits Window {
                     Toggle {
                         checked <=> root.boost;
                         toggled(b) => { root.boost-set(b); }
+                    }
+                }
+            }
+
+            if root.connected && root.has-light: Section {
+                title: "LIGHTS";
+                Row {
+                    divider: false;
+                    Label {
+                        text: "Light show";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.light-on;
+                        toggled(b) => { root.light-set(b); }
+                    }
+                }
+                if root.light-on && root.light-effects.length > 0: Row {
+                    Label {
+                        text: "Effect";
+                        horizontal-stretch: 1;
+                    }
+                    Picker {
+                        model: root.light-effects;
+                        current-index <=> root.light-effect;
+                        selected(i) => { root.light-effect-chosen(i); }
+                    }
+                }
+                if root.light-on && root.has-light-brightness: Row {
+                    Label {
+                        text: "Brightness";
+                        min-width: 90px;
+                    }
+                    Slide {
+                        minimum: 0;
+                        maximum: 100;
+                        step: 1;
+                        value <=> root.light-brightness;
+                        released(v) => { root.light-brightness-set(Math.round(v)); }
+                    }
+                    Value {
+                        text: Math.round(root.light-brightness) + "%";
+                        min-width: 40px;
+                    }
+                }
+                if root.light-on && root.has-light-temp: Row {
+                    Label {
+                        text: "Temperature";
+                        min-width: 90px;
+                    }
+                    Slide {
+                        minimum: 0;
+                        maximum: 100;
+                        step: 1;
+                        value <=> root.light-temp;
+                        released(v) => { root.light-temp-set(Math.round(v)); }
+                    }
+                    Value {
+                        text: Math.round(root.light-temp) + "";
+                        min-width: 40px;
+                    }
+                }
+                if root.light-on && root.has-light-preset: Row {
+                    Label {
+                        text: "Palette";
+                        min-width: 90px;
+                    }
+                    Segmented {
+                        model: ["1", "2", "3", "4"];
+                        current-index <=> root.light-preset;
+                        selected(i) => { root.light-preset-chosen(i); }
+                    }
+                }
+                if root.light-on && root.has-light-color: Row {
+                    Label {
+                        text: "Colour cycle";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.light-cycle;
+                        toggled(b) => { root.light-cycle-set(b); }
+                    }
+                }
+                if root.light-on && root.has-light-color: Row {
+                    Swatches {
+                        opacity: root.light-color-off ? 0.4 : 1;
+                        model: root.swatches;
+                        current: root.light-cycle ? -1 : root.light-color;
+                        selected(i) => { root.light-color-chosen(i); }
                     }
                 }
             }
@@ -1019,28 +1295,30 @@ export component Main inherits Window {
                         clicked => { root.identify(); }
                     }
                 }
-                if root.firmware != "": Row {
-                    Label {
-                        text: "Firmware";
-                        horizontal-stretch: 1;
+            }
+
+            if root.connected && root.info.length > 0: Section {
+                title: "ABOUT THIS SPEAKER";
+                for r[i] in root.info: Row {
+                    divider: i > 0 && !r.sub;
+                    row-height: r.sub ? 24px : 40px;
+                    HorizontalLayout {
+                        padding-left: r.sub ? 14px : 0;
+                        Label {
+                            text: r.label;
+                            font-size: r.sub ? 12px : 13px;
+                            color: r.sub ? Theme.secondary : Theme.text;
+                        }
                     }
                     Value {
-                        text: root.firmware;
+                        text: r.value;
+                        font-size: r.sub ? 12px : 13px;
+                        horizontal-stretch: 1;
+                        wrap: word-wrap;
                     }
                 }
             }
 
-            if root.connected: Section {
-                Row {
-                    divider: false;
-                    TextButton {
-                        horizontal-stretch: 1;
-                        text: "Disconnect";
-                        tint: Theme.red;
-                        clicked => { root.disconnect(); }
-                    }
-                }
-            }
         }
     }
 }

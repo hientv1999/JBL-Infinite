@@ -8,11 +8,12 @@ Independent open-source project. Not affiliated with or endorsed by HARMAN or JB
 
 ## Features
 
-- Battery, firmware, serial; battery % next to the tray icon (macOS)
+- Battery % (next to the tray icon on macOS); "About this speaker": firmware, serial, Bluetooth address, audio source, linked devices, party role, Auracast support, total power-on and playing time
 - EQ: presets + custom curve (7-band parametric, 7 levels, bass/mid/treble, V5)
 - Playtime Boost, feedback tones, Auracast quality, auto standby / power-off (V5)
-- Playback status and volume (live while the window is open); play/pause, skip, volume control where the speaker accepts it (not Flip 7 / Xtreme 4)
+- Audio source (live while the window is open); play status, volume, play/pause and skip only where the speaker supports them (not Flip 7 / Xtreme 4: they report fixed values)
 - PartyBoost / Auracast mode
+- Lights (Grip, Go 5, Xtreme 5; not yet tested on hardware): on/off, effect, brightness / temperature / palette (Grip), colour / colour cycle (Xtreme 5)
 - Rename, find (beep)
 - Reconnects to the last speaker at startup
 
@@ -30,7 +31,7 @@ macOS arm64, release:
 | Idle CPU | 0% |
 | Memory (window open) | 28 MB footprint |
 
-How: `opt-level = "z"`, fat LTO, `panic = "abort"`; Slint software renderer with custom controls (no std-widgets); no animations (each frame costs a full present); window freed when closed; player status polled (3 s) only while the window is open; one current-thread Tokio runtime; ICU dictionaries patched out ([vendor/README.md](vendor/README.md)).
+How: `opt-level = "z"`, fat LTO, `panic = "abort"`; Slint software renderer with custom controls (no std-widgets); no animations (each frame costs a full present); window freed when closed; while the window is open only: audio source/player polled every 3 s, usage every 60 s; one current-thread Tokio runtime; ICU dictionaries patched out ([vendor/README.md](vendor/README.md)).
 
 ## Build
 

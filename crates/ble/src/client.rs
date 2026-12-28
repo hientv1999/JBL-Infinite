@@ -165,7 +165,12 @@ impl<F: FnMut(Event)> Worker<F> {
                     }
                     Command::Disconnect => self.drop_speaker().await,
                     Command::Run(a) => self.act(&a, true).await,
-                    Command::Watch(on) => self.watch = on,
+                    Command::Watch(on) => {
+                        self.watch = on;
+                        if on {
+                            self.act(&Action::ReadInfo, false).await;
+                        }
+                    }
                 },
                 Wake::Found(Some(f)) => (self.sink)(Event::Found(f)),
                 Wake::Found(None) => scan = None,
@@ -178,7 +183,13 @@ impl<F: FnMut(Event)> Worker<F> {
                         Err(_) => self.lost(),
                     }
                 }
-                Wake::Poll => self.act(&Action::Battery, false).await,
+                Wake::Poll => {
+                    self.act(&Action::Battery, false).await;
+                    // Usage counters tick each minute; only a UI shows them.
+                    if self.watch {
+                        self.act(&Action::ReadUsage, false).await;
+                    }
+                }
                 Wake::Player => {
                     player_at = None;
                     self.act(&Action::ReadPlayer, false).await;

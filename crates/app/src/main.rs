@@ -14,6 +14,7 @@ use std::time::Duration;
 
 use glyph::{poly, seg};
 use infinite_ble::proto::eq::{self, cat};
+use infinite_ble::proto::light::{self, Kit};
 use infinite_ble::proto::session::cap;
 use infinite_ble::proto::{Action, EqKind, Model, Proto, State, feat};
 use infinite_ble::{Client, Command, DeviceId, Event, Found};
@@ -29,6 +30,19 @@ const WINDOW_SCAN: Duration = Duration::from_secs(60);
 const MAX_FOUND: usize = 24;
 /// Default timer when turning auto standby / power-off on without a known value.
 const DEFAULT_TIMER_SECS: u16 = 1800;
+
+/// Light colours. Pure red: JBL Portable sends near-reds as `FF0000`.
+const SWATCHES: [[u8; 3]; 9] = [
+    [0xFF, 0x00, 0x00],
+    [0xFF, 0x6A, 0x00],
+    [0xFF, 0xD0, 0x00],
+    [0x00, 0xFF, 0x40],
+    [0x00, 0xE5, 0xFF],
+    [0x00, 0x40, 0xFF],
+    [0x8A, 0x00, 0xFF],
+    [0xFF, 0x00, 0xA0],
+    [0xFF, 0xFF, 0xFF],
+];
 
 const BANDS7: [&str; 7] = ["125", "250", "500", "1k", "2k", "4k", "8k"];
 const BANDS3: [&str; 3] = ["Bass", "Mid", "Treble"];
@@ -121,6 +135,102 @@ fn battery(s: &State) -> String {
     s.battery.map_or_else(String::new, |b| format!("{}%{}", b.percent, if b.charging { " charging" } else { "" }))
 }
 
+fn source(s: &State) -> String {
+    let names = ["None", "Bluetooth", "AUX", "Receiver", "FM radio", "DAB radio"];
+    s.audio_source
+        .map_or_else(String::new, |x| names.get(x as usize).map_or_else(|| format!("Other ({x})"), |n| (*n).into()))
+}
+
+fn duration(min: u32) -> String {
+    match (min / 60, min % 60) {
+        (0, m) => format!("{m} min"),
+        (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// "About this speaker" rows, only for what the speaker reported.
+/// What the model table says the model supports (from the official app's per-model config).
+fn model_support(m: &Model) -> [(&'static str, String); 3] {
+    let proto = match m.proto {
+        Proto::Legacy => "Legacy (Bluetooth LE)",
+        Proto::LegacyBrEdr => "Legacy over classic Bluetooth",
+        Proto::V5 => "V5",
+        Proto::Unsupported => "Not supported",
+    };
+    let eq = match m.eq {
+        EqKind::Parametric7 => "7-band parametric",
+        EqKind::Levels7 => "7-band levels",
+        EqKind::Simple3 => "Bass / mid / treble",
+        EqKind::OutdoorIndoor => "Outdoor / indoor",
+        EqKind::V5Parametric => "V5 parametric",
+        EqKind::V5Quantized => "V5 7-band",
+        EqKind::None => "None",
+        EqKind::Unknown => "Unknown",
+    };
+    let names = [
+        (feat::FEEDBACK, "Feedback tones"),
+        (feat::PRESET_EQ, "EQ presets"),
+        (feat::PLAYTIME_BOOST, "Playtime Boost"),
+        (feat::AURACAST, "Auracast"),
+        (feat::AURACAST_QUALITY, "Auracast quality"),
+        (feat::USAGE, "Usage time"),
+        (feat::AUTO_POWER_OFF, "Auto power-off"),
+        (feat::LONG_LASTING_STEREO, "Long-lasting stereo"),
+        (feat::FACTORY_RESET, "Factory reset"),
+        (feat::LIGHT, "Light show"),
+        (feat::BASS_BOOST, "Bass boost"),
+    ];
+    let feats: Vec<_> = names.iter().filter(|(f, _)| m.has(*f)).map(|(_, n)| *n).collect();
+    let feats = if feats.is_empty() { "None".into() } else { feats.join(", ") };
+    [("Protocol", proto.into()), ("Equalizer", eq.into()), ("Features", feats)]
+}
+
+fn info_rows(m: Option<&Model>, s: &State) -> Vec<InfoRow> {
+    let mut v = Vec::new();
+    let item = |label: &str, value: String, sub| InfoRow { label: label.into(), value: value.into(), sub };
+    let row = |label: &str, value: String| item(label, value, false);
+    if let Some(m) = m {
+        v.push(row("Model", m.name.into()));
+    }
+    if let Some(p) = s.pid.or(m.map(|m| m.pid)) {
+        v.push(row("Product ID", format!("{p:04X}")));
+        for (label, value) in m.map(model_support).into_iter().flatten() {
+            v.push(item(label, value, true));
+        }
+    }
+    if let Some(f) = &s.firmware {
+        v.push(row("Firmware", f.clone()));
+    }
+    if let Some(x) = &s.serial {
+        v.push(row("Serial number", x.clone()));
+    }
+    if let Some(a) = s.mac {
+        v.push(row("Bluetooth address", a.map(|b| format!("{b:02X}")).join(":")));
+    }
+    if let Some(n) = s.linked {
+        v.push(row("Linked devices", n.to_string()));
+    }
+    if let Some(c @ 1..=2) = s.channel {
+        v.push(row("Stereo channel", if c == 1 { "Left" } else { "Right" }.into()));
+    }
+    if let Some(r) = s.role {
+        // Legacy and V5 number the roles differently.
+        let names = match m.map(|m| m.proto) {
+            Some(Proto::V5) => ["Normal", "Secondary", "Primary", "Subwoofer"],
+            _ => ["Normal", "Primary", "Secondary", "Standby"],
+        };
+        v.push(row("Party role", names.get(r as usize).map_or_else(|| format!("Other ({r})"), |s| (*s).into())));
+    }
+    if let Some(b) = s.auracast_support {
+        v.push(row("Auracast", if b { "Supported" } else { "Not supported" }.into()));
+    }
+    if let Some((on, play)) = s.usage {
+        v.push(row("Total power-on time", duration(on)));
+        v.push(row("Total playing time", duration(play)));
+    }
+    v
+}
+
 fn speaker_row(f: &Found) -> SpeakerRow {
     let mut detail = vec![f.model.map_or_else(|| format!("Unknown model {:04X}", f.adv.pid), |m| m.name.into())];
     match (f.adv.battery, f.adv.battery_level) {
@@ -181,6 +291,8 @@ struct Win {
     speakers: Rc<VecModel<SpeakerRow>>,
     bands: Rc<VecModel<Band>>,
     presets: Rc<VecModel<SharedString>>,
+    info: Rc<VecModel<InfoRow>>,
+    effects: Rc<VecModel<SharedString>>,
     /// Last state pushed to the UI. Sliders only move when the speaker's value changes,
     /// so a battery update can't yank a slider the user is dragging.
     shown: Option<State>,
@@ -361,10 +473,13 @@ impl App {
         ui.set_model(m.map_or_else(|| "Unknown model".into(), |m| m.name.to_owned()).into());
         ui.set_battery(s.battery.map_or(-1, |b| b.percent.into()));
         ui.set_charging(s.battery.is_some_and(|b| b.charging));
-        ui.set_firmware(s.firmware.clone().unwrap_or_default().into());
+        update_rows(&w.info, info_rows(m, s));
 
-        ui.set_has_player(s.volume.is_some() || s.playing.is_some());
-        ui.set_player_control(m.is_some_and(|m| m.player_control()) && s.unsupported & cap::PLAYER == 0);
+        // Where play/volume can't be set, the speaker's values are fixed (Flip 7): don't show them.
+        let control = m.is_some_and(|m| m.player_control()) && s.unsupported & cap::PLAYER == 0;
+        ui.set_has_player(control && (s.volume.is_some() || s.playing.is_some()));
+        ui.set_source(source(s).into());
+        ui.set_player_control(control);
         ui.set_playing(s.playing.unwrap_or(false));
         if prev.is_none_or(|p| p.volume != s.volume) {
             ui.set_volume(s.volume.unwrap_or(0).into());
@@ -414,6 +529,32 @@ impl App {
         ui.set_power_off(s.auto_power_off.is_some_and(|t| t.0));
         ui.set_has_link(proto != Proto::V5 && (has(feat::AURACAST) || m.is_some_and(|m| !m.has(feat::NO_PARTYBOOST))));
         ui.set_link(self.link);
+
+        let kit = light_kit(m);
+        let l = &s.light;
+        ui.set_has_light(kit.is_some() && l.known());
+        if let Some(k) = kit {
+            let fx = light_effects(m, s);
+            update_rows(&w.effects, fx.iter().map(|&e| light::effect_name(e).unwrap_or("Effect").into()).collect());
+            ui.set_light_on(l.on.unwrap_or(false));
+            ui.set_light_effect(l.effect.and_then(|e| fx.iter().position(|&x| x == e)).map_or(-1, |i| i as i32));
+            ui.set_has_light_brightness(k.brightness);
+            ui.set_has_light_temp(k.temperature);
+            ui.set_has_light_preset(k.presets);
+            ui.set_light_preset(l.preset.map_or(-1, |p| i32::from(p) - 1));
+            ui.set_has_light_color(k.color);
+            let (cycle, rgb) = l.color.unwrap_or((false, [0; 3]));
+            ui.set_light_cycle(cycle);
+            ui.set_light_color(SWATCHES.iter().position(|&c| c == rgb).map_or(-1, |i| i as i32));
+            ui.set_light_color_off(cycle || l.effect == Some(light::effect::NEON));
+            let pl = prev.map(|p| p.light);
+            if pl.is_none_or(|p| p.brightness != l.brightness) {
+                ui.set_light_brightness(l.brightness.unwrap_or(0).into());
+            }
+            if pl.is_none_or(|p| p.temperature != l.temperature) {
+                ui.set_light_temp(l.temperature.unwrap_or(0).into());
+            }
+        }
         w.shown = Some(s.clone());
     }
 
@@ -431,6 +572,8 @@ impl App {
             speakers: Rc::new(VecModel::default()),
             bands: Rc::new(VecModel::default()),
             presets: Rc::new(VecModel::default()),
+            info: Rc::new(VecModel::default()),
+            effects: Rc::new(VecModel::default()),
             ui,
             shown: None,
             icon_scale: 0.0,
@@ -445,6 +588,11 @@ impl App {
         w.ui.set_speakers(ModelRc::from(w.speakers.clone()));
         w.ui.set_bands(ModelRc::from(w.bands.clone()));
         w.ui.set_presets(ModelRc::from(w.presets.clone()));
+        w.ui.set_info(ModelRc::from(w.info.clone()));
+        w.ui.set_light_effects(ModelRc::from(w.effects.clone()));
+        let swatches: Vec<slint::Color> =
+            SWATCHES.iter().map(|&[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).collect();
+        w.ui.set_swatches(ModelRc::new(VecModel::from(swatches)));
         wire(&w.ui);
         w.ui.window().on_close_requested(|| {
             // Drop the window outside its own callback.
@@ -570,12 +718,43 @@ fn wire(ui: &Main) {
             a.run(Action::AutoPowerOff(on, secs));
         });
     });
+    ui.on_light_set(|b| act(Action::LightOn(b)));
+    ui.on_light_effect_chosen(|i| {
+        with_app(|a| {
+            if let Some(&e) = light_effects(a.model.flatten(), &a.state).get(i as usize) {
+                a.run(Action::LightEffect(e));
+            }
+        });
+    });
+    ui.on_light_brightness_set(|v| act(Action::LightBrightness(v.clamp(0.0, 100.0) as u8)));
+    ui.on_light_temp_set(|v| act(Action::LightTemperature(v.clamp(0.0, 100.0) as u8)));
+    ui.on_light_preset_chosen(|i| act(Action::LightPreset(i.clamp(0, 3) as u8 + 1)));
+    ui.on_light_cycle_set(|on| {
+        with_app(|a| {
+            let rgb = a.state.light.color.map_or(SWATCHES[0], |c| c.1);
+            a.run(Action::LightColor(on, rgb));
+        });
+    });
+    ui.on_light_color_chosen(|i| {
+        if let Some(&rgb) = SWATCHES.get(i as usize) {
+            act(Action::LightColor(false, rgb));
+        }
+    });
     ui.on_link_set(|i| {
         with_app(|a| {
             a.link = i;
             a.run(Action::LinkMode(i as u8));
         });
     });
+}
+
+/// Light controls, for V5 models with lights.
+fn light_kit(m: Option<&Model>) -> Option<Kit> {
+    m.filter(|m| m.proto == Proto::V5 && m.has(feat::LIGHT)).and_then(|m| light::kit(m.pid))
+}
+
+fn light_effects(m: Option<&Model>, s: &State) -> &'static [u8] {
+    m.map_or(&[], |m| light::effects(m.pid, s.firmware.as_deref()))
 }
 
 fn select_backend() -> Result<(), slint::PlatformError> {

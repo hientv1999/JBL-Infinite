@@ -89,7 +89,7 @@ Replies may be split over notifications or packed several per notification [hw]:
 | `9D` | `9E` | usage | `02 0C 0B` → `{id 04 u32be}`: `0B` power-on min, `0C` playback min |
 | `A0` | `A2` | create stereo/Auracast group | TLV: `01 01 a  02 01 b  03 01 c  04 01 d  05 04 <group id>  06 <n> <name ≤30>  07 <n> <partner MAC>  08 01 14` |
 | `A1` | `A2` | Auracast group info | |
-| `A8` / `A7` | `A6` | player | req `01 02 03` → `01 01 <playing> 02 01 <x> 03 01 <vol>`; empty req → empty `A6` [hw]. Set `<id> 01 <v>`: id 1 play/pause, 2 skip (0 prev, 1 next), 3 volume 0–32. Flip 7: `A7` ignored, no reply [hw]; JBL ONE never sends it. `A8` read works on Flip 7 [hw] |
+| `A8` / `A7` | `A6` | player | req `01 02 03` → `01 01 <playing> 02 01 <x> 03 01 <vol>`; empty req → empty `A6` [hw]. Set `<id> 01 <v>`: id 1 play/pause, 2 skip (0 prev, 1 next), 3 volume 0–32. Flip 7: `A7` ignored, no reply [hw]; JBL ONE never sends it. Flip 7 `A8` reply is fixed (`01 01 01 02 01 01 03 01 0F`) whether playing or idle and whatever the phone's volume: no player state there [hw] |
 | `AF` | `B0` | Auracast sound quality | `00`/`01` |
 | `B1` / `B2` | `B3` | Playtime Boost | set `00`/`01` |
 | `F1` | `F2` | auth (plays a tone) | `<action 1 play, 2 cancel> <seconds>` → `00` ok |
@@ -106,8 +106,8 @@ Avoid: `01 02 82 00` (clears analytics the official app reads), `AB`/`AC` (vendo
 | `44` | 1 | battery: bit7 charging, bits0–6 % [hw] |
 | `45` | 1 | linked device count |
 | `46` | 1 | channel 0 none, 1 L, 2 R |
-| `47` | 1 | audio source 0 none, 1 A2DP, 2 AUX, 3 receiver, 4 FM, 5 DAB |
-| `48` | 6 | MAC |
+| `47` | 1 | audio source 0 none, 1 A2DP, 2 AUX, 3 receiver, 4 FM, 5 DAB. Flip 7: `01` while streaming, not pushed on change; poll with `13 00 47` [hw] |
+| `48` | 6 | MAC, in display order (`50 1B 6A FA 27 C7`) [hw] |
 | `49` | 1 | stereo lock |
 | `4A` | 2 | CRC16 of MAC |
 | `4C` | 1 | Auracast support |
@@ -115,6 +115,8 @@ Avoid: `01 02 82 00` (clears analytics the official app reads), `AB`/`AC` (vendo
 | `4F`, `51` | 1 | long-lasting stereo connected |
 | `50` | 4 | DAB firmware |
 | `53` | 1 | mic connected |
+
+Flip 7 fw 0.7.6.0 sends `C1 42 43 44 46 47 48 49 4A 4B 4C C2 4D 4F 53` for `11`; `4B` meaning unknown [hw].
 | `C1` | 1+n | name |
 | `C2` | 1+n | serial |
 
@@ -169,6 +171,32 @@ High-bit tokens are length-prefixed strings. Older speakers (Charge 4) pack seve
 | AudioPlayingStatus | `2D49` | u8 |
 
 Full ID list (234 features incl. lights, mics, Auracast assistant): `V5DevInfoFeatID` in the JBL ONE app.
+
+## Lights (V5)
+
+Not yet checked on hardware. Encoding from JBL ONE beans; per-model controls from JBL Portable (`product_list_config.json`, light UI).
+
+| Feature | Hex | Value |
+|---|---|---|
+| LightingStatus | `0D00` | bit7 on, bits5–4 syncing, bit6 preview. JBL ONE writes `90`/`10`, JBL Portable `80`/`7F`. Read `1F` = none |
+| LightShow | `0D40` | effect ID |
+| LightBrightness | `0D41` | bit7 on, bits6–0 level 0–100 (`7F` = keep). Grip on/off lives here (JBL ONE) |
+| LightingTemperature / LightingSpeed | `0D42` / `0D43` | as brightness |
+| LightShowShuffle | `0D44` | (effect, on) pairs |
+| BassBoostLight | `0D45` | u8 |
+| LightColorPresets | `0D46` | palette 1–4 |
+| LightingCustomColor | `0D47` | RGB |
+| LightingEffectInfoList | `0D4A` | 7 B each: effect, active, loop, colour ID, RGB |
+| LightingSunsetMode | `0D61` | on, duration:u16le, countdown:u16le (s, `FFFF` = none) |
+| ChargingLight | `0D62` | `01` on |
+| RGBColorLooping | `0D80` | cycle, R, G, B. JBL Portable sends near-reds as `FF0000` |
+
+Effects: `81` Neon, `88` Loop, `89` Bounce, `8A` Trim, `8B` Switch, `8C` Freeze, `91` Warning.
+
+- Grip `2132`: effects, brightness, temperature, palettes. Effects Freeze Bounce Trim Switch Neon if fw `a.b.c` has `a>25 || b>23 || (b==23 && c>=11)`, else Freeze Trim Bounce Warning.
+- Go 5 `2168`: effects Bounce Loop Switch Freeze. JBL Portable writes brightness as `80`/`7F` only.
+- Xtreme 5 `2169`: effects Bounce Loop Trim Switch Freeze Neon; colour/cycle (JBL Portable dims it for Neon).
+- Pulse 3/4/5: legacy LED commands, not implemented.
 
 ## EQ
 

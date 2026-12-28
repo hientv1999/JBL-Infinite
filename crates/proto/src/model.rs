@@ -79,14 +79,14 @@ impl Model {
         self.feat & f != 0
     }
 
-    /// Play/volume can be set. Status can still be read where this is false.
+    /// Play/volume can be read and set.
     pub const fn player_control(&self) -> bool {
         matches!(self.proto, Proto::V5) || legacy_player_control(self.eq)
     }
 }
 
 /// Legacy `A7` set. JBL ONE-era models (7-band EQ) ignore it: JBL ONE never sends it,
-/// and a Flip 7 (fw 0.7.6.0) doesn't reply. `A8` status reads work there.
+/// and a Flip 7 (fw 0.7.6.0) doesn't reply. Its `A8` reply is fixed (volume always 15).
 pub(crate) const fn legacy_player_control(eq: EqKind) -> bool {
     !matches!(eq, EqKind::Parametric7 | EqKind::Levels7)
 }
