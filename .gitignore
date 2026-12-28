@@ -1,9 +1,9 @@
 /target
 /dist/*
-!/dist/Infinite-Setup-x64.exe
-!/dist/Infinite-windows-x64/
-/dist/Infinite-windows-x64/*
-!/dist/Infinite-windows-x64/Infinite.exe
+!/dist/JBL-Infinite-Setup-x64.exe
+!/dist/JBL-Infinite-windows-x64/
+/dist/JBL-Infinite-windows-x64/*
+!/dist/JBL-Infinite-windows-x64/JBL-Infinite.exe
 # APKs and decompiled vendor code never go in the repo
 /work
 *.apk

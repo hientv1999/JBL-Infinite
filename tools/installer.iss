@@ -2,7 +2,7 @@
 #ifndef Arch
   #define Arch "x64"
 #endif
-#define Exe "..\dist\Infinite-windows-" + Arch + "\Infinite.exe"
+#define Exe "..\dist\JBL-Infinite-windows-" + Arch + "\JBL-Infinite.exe"
 #define Major
 #define Minor
 #define Rev
@@ -38,10 +38,10 @@ WizardStyle=modern
 Compression=lzma2/max
 SolidCompression=yes
 OutputDir=..\dist
-OutputBaseFilename=Infinite-Setup-{#Arch}
+OutputBaseFilename=JBL-Infinite-Setup-{#Arch}
 
 [Files]
-Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
+Source: "{#Exe}"; DestDir: "{app}"; DestName: "Infinite.exe"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
 ; Shortcut name used by the first installer.
