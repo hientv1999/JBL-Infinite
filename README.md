@@ -1,4 +1,4 @@
-# Infinite
+# JBL Infinite
 
 Small tray app for Windows, macOS and Linux that controls JBL portable speakers over Bluetooth LE, speaking the same protocol as the official apps. Also runs as a single web page, no install: [web/index.html](web/index.html).
 

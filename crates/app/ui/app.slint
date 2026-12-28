@@ -62,7 +62,7 @@ export component Tray inherits SystemTrayIcon {
     /// Drawn in Rust, so no image decoders are linked.
     in property <image> glyph;
     icon: glyph;
-    tooltip: "Infinite: " + status;
+    tooltip: "JBL Infinite: " + status;
     title: label;
     clicked => { open(); }
 
@@ -72,7 +72,7 @@ export component Tray inherits SystemTrayIcon {
             enabled: false;
         }
         MenuItem {
-            title: "Open Infinite…";
+            title: "Open JBL Infinite…";
             activated => { root.open(); }
         }
         if root.connected && root.has-boost: MenuItem {
@@ -629,7 +629,7 @@ component Battery inherits HorizontalLayout {
 }
 
 export component Main inherits Window {
-    title: "Infinite";
+    title: "JBL Infinite";
     preferred-width: 380px;
     preferred-height: 680px;
     min-width: 340px;
@@ -806,7 +806,7 @@ export component Main inherits Window {
                     }
                     // Elsewhere the native title bar already shows the name.
                     if root.mac-titlebar: Text {
-                        text: "Infinite";
+                        text: "JBL Infinite";
                         color: Theme.text;
                         font-weight: 700;
                         vertical-alignment: center;

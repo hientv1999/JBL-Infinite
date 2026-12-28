@@ -22,7 +22,7 @@ fn main() {
         let ico = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("infinite.ico");
         write_ico(&ico, &[16, 24, 32, 48, 64]);
         let mut res = winresource::WindowsResource::new();
-        res.set_icon(ico.to_str().unwrap()).set("FileDescription", "Infinite").set("ProductName", "Infinite");
+        res.set_icon(ico.to_str().unwrap()).set("FileDescription", "JBL Infinite").set("ProductName", "JBL Infinite");
         // Needs rc.exe (Windows SDK) or windres; build without the icon rather than fail.
         if let Err(e) = res.compile() {
             println!("cargo:warning=exe icon skipped: {e}");

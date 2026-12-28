@@ -5,7 +5,7 @@
 	<key>CFBundleIdentifier</key>
 	<string>app.infinite.speakers</string>
 	<key>CFBundleName</key>
-	<string>Infinite</string>
+	<string>JBL Infinite</string>
 	<key>CFBundleExecutable</key>
 	<string>infinite</string>
 	<key>CFBundlePackageType</key>
@@ -21,6 +21,6 @@
 	<key>NSHighResolutionCapable</key>
 	<true/>
 	<key>NSBluetoothAlwaysUsageDescription</key>
-	<string>Infinite uses Bluetooth to find and control your speakers.</string>
+	<string>JBL Infinite uses Bluetooth to find and control your speakers.</string>
 </dict>
 </plist>

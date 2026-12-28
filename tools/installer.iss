@@ -13,11 +13,11 @@
 [Setup]
 ; Never change AppId: upgrades and uninstall depend on it.
 AppId={{6B0E5C53-6C0B-4C0E-9D53-2F0C1B7A94E1}
-AppName=Infinite
+AppName=JBL Infinite
 AppVersion={#Version}
-AppVerName=Infinite {#Version}
+AppVerName=JBL Infinite {#Version}
 VersionInfoVersion={#Version}
-DefaultDirName={autopf}\Infinite
+DefaultDirName={autopf}\JBL Infinite
 PrivilegesRequired=lowest
 MinVersion=10.0.15063
 #if Arch == "arm64"
@@ -44,11 +44,15 @@ OutputBaseFilename=Infinite-Setup-{#Arch}
 Source: "{#Exe}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
 
+; Shortcut name used by the first installer.
+[InstallDelete]
+Type: files; Name: "{autoprograms}\Infinite.lnk"
+
 [Icons]
-Name: "{autoprograms}\Infinite"; Filename: "{app}\Infinite.exe"
+Name: "{autoprograms}\JBL Infinite"; Filename: "{app}\Infinite.exe"
 
 [Run]
-Filename: "{app}\Infinite.exe"; Description: "{cm:LaunchProgram,Infinite}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\Infinite.exe"; Description: "{cm:LaunchProgram,JBL Infinite}"; Flags: nowait postinstall skipifsilent
 
 [Code]
 // Ends only the installed copy (matched by path), not a portable one.
