@@ -1,5 +1,6 @@
 /target
 /dist/*
+!/dist/Infinite-Setup-x64.exe
 !/dist/Infinite-windows-x64/
 /dist/Infinite-windows-x64/*
 !/dist/Infinite-windows-x64/Infinite.exe

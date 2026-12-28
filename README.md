@@ -58,7 +58,8 @@ tools/bundle-macos.sh                      # dist/Infinite.app (needed for the B
 
 - Windows 10 1703+ with a Bluetooth LE adapter.
 - Needs Rust (rustup, MSVC toolchain) and Visual Studio Build Tools with "Desktop development with C++" (MSVC + Windows SDK; `rc.exe` embeds the exe icon).
-- `powershell -ExecutionPolicy Bypass -File tools\package-windows.ps1` → `dist\Infinite-windows-x64\Infinite.exe` + `.zip`.
+- `powershell -ExecutionPolicy Bypass -File tools\package-windows.ps1` → `dist\Infinite-windows-x64\Infinite.exe` (portable) + `.zip`, and `dist\Infinite-Setup-x64.exe` (installer; needs Inno Setup 6: `winget install JRSoftware.InnoSetup`).
+- The installer is per-user (no admin rights) and adds a Start menu shortcut and an uninstaller.
 - C runtime is linked statically (`.cargo/config.toml`): no VC++ redistributable needed.
 - Unsigned, so SmartScreen warns on first run: More info › Run anyway.
 - Lives in the notification area; closing the window keeps it running (Quit from the tray menu). Settings: `%APPDATA%\Infinite`.
