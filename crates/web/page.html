@@ -1,0 +1,696 @@
+<!doctype html>
+<!-- Infinite web app. Source: crates/web/page.html; `tools/build-web.sh` writes web/index.html. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<meta name="theme-color" content="#17171b">
+<title>Infinite</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Cpath d='M12 12c-2-2.6-3.7-4-5.5-4a4 4 0 0 0 0 8c1.8 0 3.5-1.4 5.5-4zm0 0c2 2.6 3.7 4 5.5 4a4 4 0 0 0 0-8c-1.8 0-3.5 1.4-5.5 4z' fill='none' stroke='%23f5f5f7' stroke-width='2.2'/%3E%3C/svg%3E">
+<style>
+:root {
+  --text: #f5f5f7; --secondary: #a1a1a6; --card: #222226e6; --edge: #ffffff14; --separator: #ffffff1c;
+  --fill: #ffffff26; --hover: #ffffff14; --accent: #0a84ff; --green: #30d158; --orange: #ff9f0a; --red: #ff453a;
+  --inset: 14px;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { margin: 0; min-height: 100%; }
+body {
+  background: #17171b; color: var(--text); font: 13px/1.25 -apple-system, BlinkMacSystemFont, "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased; -webkit-tap-highlight-color: transparent;
+}
+/* Backdrop: warm top-left, violet bottom-left, teal bottom-right. */
+.backdrop { position: fixed; inset: 0; z-index: -1; background:
+  radial-gradient(circle at 0% 0%, #9a542670 0, #9a542600 45vmax),
+  radial-gradient(circle at 0% 100%, #5a2f8a59 0, #5a2f8a00 45vmax),
+  radial-gradient(circle at 100% 100%, #13707059 0, #13707000 45vmax),
+  linear-gradient(160deg, #2b1d16 0%, #18171f 50%, #10191f 100%); }
+.col { max-width: 420px; margin: 0 auto; padding: 0 var(--inset) 28px; }
+header { position: sticky; top: 0; z-index: 2; padding: 10px 0; }
+.pill { display: inline-flex; align-items: center; gap: 7px; height: 26px; padding: 0 12px 0 10px; border-radius: 13px;
+  background: #ffffff14; border: 1px solid var(--edge); backdrop-filter: blur(20px); -webkit-backdrop-filter: blur(20px); }
+.dot { width: 7px; height: 7px; border-radius: 50%; background: var(--secondary); }
+.pill b { font-weight: 700; }
+.muted { color: var(--secondary); }
+main { display: flex; flex-direction: column; gap: 20px; padding-top: 8px; }
+.error { background: #ff453a26; border: 1px solid #ff453a59; border-radius: 10px; padding: 10px; color: #ffb4ae; }
+.empty { min-height: calc(100vh - 170px); display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 8px; text-align: center; }
+.empty h1 { font-size: 17px; font-weight: 700; margin: 0; }
+.empty p { margin: 0; color: var(--secondary); max-width: 300px; }
+.empty .actions { padding-top: 10px; display: flex; flex-direction: column; align-items: center; gap: 6px; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; cursor: pointer; }
+button:disabled { cursor: default; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.pillbtn { height: 30px; padding: 0 18px; border-radius: 15px; background: var(--accent); color: #fff; font-weight: 600; }
+.pillbtn:active { opacity: .8; }
+.textbtn { color: var(--accent); }
+.textbtn:active { opacity: .6; }
+.textbtn:disabled { color: var(--secondary); opacity: .45; }
+.head { display: flex; flex-direction: column; gap: 4px; padding: 0 4px; }
+.name { font-size: 22px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { display: flex; align-items: center; gap: 12px; }
+.sub .model { flex: 1; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.battery { display: flex; align-items: center; gap: 6px; font-size: 15px; }
+.bat { position: relative; width: 27px; height: 13px; }
+.bat::before { content: ""; position: absolute; left: 0; top: 0; width: 24px; height: 13px; border: 1px solid var(--secondary);
+  border-radius: 3.5px; box-sizing: border-box; }
+.bat::after { content: ""; position: absolute; left: 25px; top: 4px; width: 2px; height: 5px; border-radius: 1px; background: var(--secondary); }
+.bat i { position: absolute; left: 2px; top: 2px; height: 9px; border-radius: 2px; background: var(--text); }
+.disc { height: 26px; padding: 0 11px; border-radius: 13px; background: #ff453a29; color: var(--red); font-size: 12px; font-weight: 600; }
+.disc:active { opacity: .6; }
+section > h2 { margin: 0 0 6px; padding: 0 var(--inset); font-size: 11px; font-weight: 600; letter-spacing: .6px; color: var(--secondary); }
+.card { background: var(--card); border: 1px solid var(--edge); border-radius: 12px; }
+.row { position: relative; display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 5px var(--inset); }
+.row + .row::before { content: ""; position: absolute; top: 0; left: var(--inset); right: 0; height: 1px; background: var(--separator); }
+.row.nodiv::before { display: none; }
+.row .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.row .fixed { flex: 0 0 auto; }
+.row .value { color: var(--secondary); text-align: right; }
+.row.info .value { flex: 1; overflow-wrap: anywhere; }
+.row.info .label { flex: 0 1 auto; }
+.row.info.subrow { min-height: 24px; padding-top: 2px; padding-bottom: 2px; }
+.row.info.subrow .label { padding-left: 14px; font-size: 12px; color: var(--secondary); }
+.row.info.subrow .value { font-size: 12px; }
+.toggle { position: relative; flex: 0 0 auto; width: 38px; height: 22px; border-radius: 11px; background: var(--fill); }
+.toggle[aria-checked=true] { background: var(--green); }
+.toggle::after { content: ""; position: absolute; top: 2px; left: 2px; width: 18px; height: 18px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px #00000059; }
+.toggle[aria-checked=true]::after { left: 18px; }
+.picker { position: relative; display: inline-flex; align-items: center; gap: 2px; height: 26px; padding: 0 4px 0 8px;
+  border-radius: 6px; color: var(--secondary); }
+.picker:hover { background: var(--hover); }
+.picker select { position: absolute; inset: 0; width: 100%; opacity: 0; cursor: pointer; font: inherit; }
+.picker svg { width: 14px; height: 14px; }
+.seg { flex: 1; display: flex; gap: 2px; height: 28px; padding: 2px; border-radius: 8px; background: #ffffff14; }
+.seg button { flex: 1; border-radius: 6px; }
+.seg button[aria-selected=true] { background: #ffffff3d; font-weight: 600; }
+.slide { position: relative; flex: 1; min-width: 60px; height: 22px; touch-action: none; cursor: pointer; }
+.slide .track, .slide .fill { position: absolute; top: 9px; height: 4px; border-radius: 2px; background: var(--fill); }
+.slide .fill { background: #fff; }
+.slide .knob { position: absolute; top: 2px; width: 18px; height: 18px; margin-left: -9px; border-radius: 50%; background: #fff;
+  box-shadow: 0 1px 2px #00000059; }
+.slide.v { flex: 1; width: 22px; min-width: 0; height: auto; min-height: 120px; margin: 0 auto; }
+.slide.v .track, .slide.v .fill { top: auto; left: 9px; width: 4px; height: auto; }
+.slide.v .knob { left: 2px; top: auto; margin: -9px 0 0; }
+.slide.v .tick { position: absolute; left: 5px; width: 12px; height: 1px; margin-top: -.5px; background: var(--secondary); }
+.slide.off { cursor: default; }
+.slide.off .knob { display: none; }
+.bands { display: flex; gap: 10px; align-items: stretch; height: 200px; padding: 5px var(--inset); }
+.band { flex: 1; display: flex; flex-direction: column; gap: 4px; align-items: center; font-size: 11px; color: var(--secondary); }
+.icons { flex: 1; display: flex; justify-content: center; gap: 24px; }
+.iconbtn { width: 40px; height: 40px; border-radius: 50%; display: grid; place-items: center; }
+.iconbtn:hover { background: var(--hover); }
+.iconbtn:active { background: var(--fill); }
+.iconbtn svg { fill: #fff; }
+.swatches { display: flex; gap: 8px; flex-wrap: wrap; }
+.swatches button { width: 24px; height: 24px; border-radius: 50%; }
+.swatches button[aria-pressed=true] { box-shadow: 0 0 0 2px #fff inset; }
+.swatches.dim { opacity: .4; }
+.nameinput { flex: 1; min-width: 0; text-align: right; background: none; border: 0; color: var(--secondary); font: inherit; outline: none; }
+.nameinput:focus { color: var(--text); }
+.count { font-size: 11px; color: var(--secondary); }
+.count.over { color: var(--red); }
+.foot { text-align: center; color: var(--secondary); font-size: 11px; }
+.foot a { color: var(--secondary); }
+</style>
+</head>
+<body>
+<div class="backdrop"></div>
+<div class="col">
+  <header><span class="pill"><span class="dot" id="dot"></span><b>Infinite</b><span class="muted" id="status">Not connected</span></span></header>
+  <main id="main"></main>
+</div>
+<script>
+"use strict";
+const WASM_B64 = "__WASM__";
+const SERVICE = "65786365-6c70-6f69-6e74-2e636f6d0000";
+const NOTIFY = "65786365-6c70-6f69-6e74-2e636f6d0001";
+const WRITE = "65786365-6c70-6f69-6e74-2e636f6d0002";
+/** Largest write; V5 messages are split to fit, legacy frames are small. */
+const MAX_WRITE = 180;
+const PLAYER_POLL = 3000, SLOW_POLL = 60000;
+const C = { refresh: 0, battery: 1, player: 2, usage: 3, info: 4, identify: 5, feedback: 10, boost: 11, quality: 12,
+  standby: 13, powerOff: 14, link: 15, volume: 20, playPause: 21, next: 22, prev: 23, preset: 30, lightOn: 40,
+  lightEffect: 41, lightBrightness: 42, lightTemp: 43, lightPreset: 44, lightCycle: 45, lightColor: 46 };
+
+let x;              // wasm exports
+let conn = null;    // { device, write(bytes) }
+let view = null;    // last view from the core
+let error = "";
+let link = 0;       // PartyBoost/Auracast choice; the speaker doesn't report it
+let timer = 0;
+let writing = false;
+let devName = "";   // shown while connecting
+
+// ---- core glue ----
+const mem = () => new Uint8Array(x.memory.buffer);
+function put(bytes) { const p = x.buf(bytes.length); mem().set(bytes, p); }
+function got(n) { const p = x.buf(0); return mem().slice(p, p + n); }
+const now = () => performance.now();
+
+function after() {
+  flush();
+  clearTimeout(timer);
+  const d = x.deadline();
+  if (d >= 0) timer = setTimeout(() => { if (conn) { x.tick(now()); after(); } }, Math.max(0, d - now()));
+  const n = x.view();
+  if (n >= 0) { view = JSON.parse(new TextDecoder().decode(got(n))); render(); }
+}
+
+async function flush() {
+  if (writing || !conn) return;
+  writing = true;
+  try {
+    for (let n; conn && (n = x.take_write()) >= 0;) await conn.write(got(n));
+  } catch (e) {
+    fail("Write failed: " + e.message);
+  } finally {
+    writing = false;
+  }
+}
+
+function cmd(code, arg = 0) {
+  if (!conn || !view || view.phase !== "ready") return;
+  x.command(code, arg | 0, now());
+  after();
+}
+
+function onData(bytes) {
+  if (!conn) return;
+  put(bytes);
+  x.feed(bytes.length, now());
+  after();
+}
+
+function begin(c) {
+  conn = c;
+  error = "";
+  view = null;
+  x.start(MAX_WRITE, now());
+  after();
+}
+
+function end(msg) {
+  if (!conn) return;
+  const c = conn;
+  conn = null;
+  clearTimeout(timer);
+  x.stop();
+  view = null;
+  devName = "";
+  error = msg || "";
+  try { c.close && c.close(); } catch (_) {}
+  render();
+}
+const fail = msg => end(msg);
+
+// ---- Web Bluetooth ----
+async function connect(all) {
+  error = "";
+  if (!navigator.bluetooth) return render();
+  let device;
+  try {
+    device = await navigator.bluetooth.requestDevice(all
+      ? { acceptAllDevices: true, optionalServices: [SERVICE] }
+      : { filters: [{ manufacturerData: [{ companyIdentifier: 0x0057 }] }, { services: [0xfddf] }, { namePrefix: "JBL" }],
+          optionalServices: [SERVICE] });
+  } catch (e) {
+    if (e.name !== "NotFoundError") { error = e.message; render(); }
+    return;
+  }
+  devName = device.name || "Speaker";
+  render();
+  try {
+    const server = await device.gatt.connect();
+    const svc = await server.getPrimaryService(SERVICE);
+    const rx = await svc.getCharacteristic(NOTIFY);
+    const tx = await svc.getCharacteristic(WRITE);
+    rx.addEventListener("characteristicvaluechanged", e => {
+      const v = e.target.value;
+      onData(new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice());
+    });
+    await rx.startNotifications();
+    device.addEventListener("gattserverdisconnected", () => end(conn ? "The speaker disconnected." : ""));
+    begin({ device, write: b => tx.writeValueWithResponse(b), close: () => device.gatt.disconnect() });
+  } catch (e) {
+    devName = "";
+    try { device.gatt.disconnect(); } catch (_) {}
+    error = e.name === "NotFoundError" ? "This device doesn't have the JBL control service." : "Couldn't connect: " + e.message;
+    render();
+  }
+}
+function disconnect() { end(""); }
+
+// ---- polls (only while the page is visible, except battery) ----
+setInterval(() => { if (!document.hidden && x && x.idle()) cmd(C.player); }, PLAYER_POLL);
+setInterval(() => { cmd(C.battery); if (!document.hidden) cmd(C.usage); }, SLOW_POLL);
+document.addEventListener("visibilitychange", () => { if (!document.hidden) cmd(C.info); });
+
+// ---- UI helpers ----
+function h(tag, attrs, ...kids) {
+  const e = document.createElement(tag);
+  for (const [k, v] of Object.entries(attrs || {})) {
+    if (v == null || v === false) continue;
+    if (k.startsWith("on")) e.addEventListener(k.slice(2), v);
+    else if (k === "class") e.className = v;
+    else if (k === "text") e.textContent = v;
+    else e.setAttribute(k, v === true ? "" : v);
+  }
+  for (const k of kids.flat()) if (k != null && k !== false) e.append(k);
+  return e;
+}
+const NS = "http://www.w3.org/2000/svg";
+function svg(size, d, extra = {}) {
+  const s = document.createElementNS(NS, "svg");
+  s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("width", size); s.setAttribute("height", size);
+  const p = document.createElementNS(NS, "path");
+  p.setAttribute("d", d);
+  for (const [k, v] of Object.entries(extra)) p.setAttribute(k, v);
+  s.append(p);
+  return s;
+}
+const ICON = {
+  play: "M7 4.5v15L20 12z",
+  pause: "M6.9 6h2.2v12H6.9zM14.9 6h2.2v12h-2.2z",
+  next: "M4 5v14l11.5-7zM17.7 6h1.6v12h-1.6z",
+  prev: "M20 5v14L8.5 12zM4.7 6h1.6v12H4.7z",
+  chevrons: "M7.5 10 12 5.5l4.5 4.5M7.5 14l4.5 4.5 4.5-4.5",
+  speaker: "M7 2.5h10a2 2 0 0 1 2 2v15a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2v-15a2 2 0 0 1 2-2zM12 10a4 4 0 1 0 0 8 4 4 0 0 0 0-8zM12 5a1.3 1.3 0 1 0 0 2.6A1.3 1.3 0 0 0 12 5z",
+};
+const row = (...kids) => h("div", { class: "row" }, ...kids);
+const label = t => h("span", { class: "label", text: t });
+
+function toggle(checked, on) {
+  const b = h("button", { class: "toggle", role: "switch", "aria-checked": String(!!checked) });
+  b.onclick = () => { const v = b.getAttribute("aria-checked") !== "true"; b.setAttribute("aria-checked", String(v)); on(v); };
+  b.set = v => b.setAttribute("aria-checked", String(!!v));
+  return b;
+}
+
+function picker(items, index, on) {
+  const text = h("span");
+  const sel = h("select", { onchange: () => { text.textContent = sel.selectedOptions[0]?.text || ""; on(sel.selectedIndex); } },
+    items.map(t => h("option", { text: t })));
+  const p = h("label", { class: "picker" }, text, svg(14, ICON.chevrons, { fill: "none", stroke: "currentColor", "stroke-width": "2.6",
+    "stroke-linecap": "round", "stroke-linejoin": "round" }), sel);
+  p.set = i => { sel.selectedIndex = i; text.textContent = i >= 0 ? items[i] : ""; };
+  p.set(index);
+  return p;
+}
+
+function segmented(items, index, on) {
+  const bs = items.map((t, i) => h("button", { role: "tab", text: t, onclick: () => { if (i !== cur) { p.set(i); on(i); } } }));
+  let cur = -1;
+  const p = h("div", { class: "seg", role: "tablist" }, bs);
+  p.set = i => { cur = i; bs.forEach((b, j) => b.setAttribute("aria-selected", String(j === i))); };
+  p.set(index);
+  return p;
+}
+
+/** Slider as in the desktop app: a shared scale (smin–smax) keeps 0 dB aligned across EQ bands. */
+function slider(o) {
+  const K = 18;
+  const { vertical, min, max, step = 0, enabled = true } = o;
+  const smin = o.smin ?? min, smax = o.smax ?? max, origin = o.origin ?? min;
+  const track = h("div", { class: "track" }), fill = h("div", { class: "fill" }), knob = h("div", { class: "knob" });
+  const tick = vertical ? h("div", { class: "tick" }) : null;
+  const el = h("div", { class: "slide" + (vertical ? " v" : "") + (enabled ? "" : " off"), role: "slider",
+    tabindex: enabled ? "0" : null, "aria-valuemin": min, "aria-valuemax": max, "aria-label": o.label }, track, tick, fill, knob);
+  let value = o.value, drag = false;
+  const f = v => vertical ? (smax - v) / (smax - smin) : (v - smin) / (smax - smin);
+  const pos = v => `calc(${K / 2}px + (100% - ${K}px) * ${f(v)})`;
+  const span = (a, b) => `calc((100% - ${K}px) * ${Math.abs(f(b) - f(a))})`;
+  const [start, size] = vertical ? ["top", "height"] : ["left", "width"];
+  function draw() {
+    track.style[start] = pos(vertical ? max : min); track.style[size] = span(min, max);
+    const lo = Math.min(origin, value), hi = Math.max(origin, value);
+    fill.style[start] = pos(vertical ? hi : lo); fill.style[size] = span(lo, hi);
+    knob.style[start] = pos(value);
+    if (tick) tick.style.top = pos(origin);
+    el.setAttribute("aria-valuenow", value);
+  }
+  function snap(v) {
+    v = Math.max(min, Math.min(max, v));
+    return step > 0 ? Math.round(Math.round(v / step) * step * 10) / 10 : v;
+  }
+  function at(e) {
+    const r = el.getBoundingClientRect();
+    const t = vertical ? (e.clientY - r.top - K / 2) / (r.height - K) : (e.clientX - r.left - K / 2) / (r.width - K);
+    return snap(vertical ? smax - t * (smax - smin) : smin + t * (smax - smin));
+  }
+  function set(v) { if (v !== value) { value = v; draw(); o.onInput && o.onInput(v); } }
+  if (enabled) {
+    el.addEventListener("pointerdown", e => { if (e.button) return; drag = true; el.setPointerCapture(e.pointerId); set(at(e)); });
+    el.addEventListener("pointermove", e => { if (drag) set(at(e)); });
+    const up = () => { if (drag) { drag = false; o.onRelease(value); } };
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+    el.addEventListener("keydown", e => {
+      const d = { ArrowUp: 1, ArrowRight: 1, ArrowDown: -1, ArrowLeft: -1 }[e.key];
+      if (!d) return;
+      e.preventDefault();
+      set(snap(value + d * (step || (max - min) / 20)));
+      o.onRelease(value);
+    });
+  }
+  el.update = v => { if (!drag && v !== value) { value = v; draw(); o.onInput && o.onInput(v); } };
+  draw();
+  return el;
+}
+
+const signed = v => (v > 0 ? "+" : "") + Math.round(v * 10) / 10;
+
+// ---- sections: rebuilt when their shape changes, else updated in place ----
+const built = {};
+function part(id, key, build, update) {
+  let b = built[id];
+  if (!b || b.key !== key) { b = built[id] = { key, el: build() }; }
+  update && update(b.el);
+  return b.el;
+}
+function section(title, ...rows) {
+  return h("section", null, h("h2", { text: title }), h("div", { class: "card" }, ...rows));
+}
+
+function headPart(v) {
+  return part("head", "", () => {
+    const name = h("div", { class: "name" });
+    const model = h("span", { class: "model" });
+    const pct = h("span"), fillBar = h("i");
+    const bat = h("span", { class: "battery" }, pct, h("span", { class: "bat" }, fillBar));
+    const el = h("div", { class: "head" }, name, h("div", { class: "sub" }, model, bat,
+      h("button", { class: "disc", text: "Disconnect", onclick: disconnect })));
+    el.upd = v => {
+      name.textContent = v.name || v.model;
+      model.textContent = v.model + (v.charging ? " · Charging" : "");
+      bat.hidden = v.battery < 0;
+      pct.textContent = v.battery + "%";
+      fillBar.style.width = Math.max(1, 20 * Math.min(v.battery, 100) / 100) + "px";
+      fillBar.style.background = v.charging ? "var(--green)" : v.battery <= 20 ? "var(--red)" : "var(--text)";
+    };
+    return el;
+  }, el => el.upd(v));
+}
+
+function playbackPart(v) {
+  if (!v.hasPlayer && !v.source) return null;
+  const key = [v.control, v.hasPlayer, !!v.source].join();
+  return part("playback", key, () => {
+    let status, source, vol, volText, play;
+    const rows = [];
+    if (v.control) rows.push(row(label("Status"), status = h("span", { class: "value" })));
+    if (v.source) rows.push(row(label("Audio source"), source = h("span", { class: "value" })));
+    if (v.hasPlayer) {
+      volText = h("span", { class: "value fixed", style: "min-width:40px" });
+      vol = slider({ min: 0, max: 32, step: 1, value: v.volume, enabled: v.control, label: "Volume",
+        onInput: n => volText.textContent = Math.round(n / 32 * 100) + "%", onRelease: n => cmd(C.volume, n) });
+      rows.push(row(h("span", { class: "fixed", style: "min-width:70px", text: "Volume" }), vol, volText));
+    }
+    if (v.control) {
+      play = h("button", { class: "iconbtn", onclick: () => cmd(C.playPause) });
+      rows.push(row(h("div", { class: "icons" },
+        h("button", { class: "iconbtn", "aria-label": "Previous", onclick: () => cmd(C.prev) }, svg(18, ICON.prev)),
+        play,
+        h("button", { class: "iconbtn", "aria-label": "Next", onclick: () => cmd(C.next) }, svg(18, ICON.next)))));
+    }
+    const el = section("PLAYBACK", rows);
+    el.upd = v => {
+      if (status) status.textContent = v.playing ? "Playing" : "Paused";
+      if (source) source.textContent = v.source;
+      if (vol) { vol.update(v.volume); volText.textContent = Math.round(v.volume / 32 * 100) + "%"; }
+      if (play) { play.replaceChildren(svg(24, v.playing ? ICON.pause : ICON.play)); play.setAttribute("aria-label", v.playing ? "Pause" : "Play"); }
+    };
+    return el;
+  }, el => el.upd(v));
+}
+
+function soundPart(v) {
+  if (!v.hasEq && v.boost == null) return null;
+  const custom = v.hasEq && v.eqCustom;
+  const key = JSON.stringify([v.hasEq, custom, v.presets, v.bands.map(b => [b.label, b.min, b.max, b.step]), v.eqMin, v.eqMax, v.boost != null]);
+  return part("sound", key, () => {
+    const rows = [];
+    let pick, sliders = [], boost;
+    if (v.hasEq && v.presets.length) {
+      pick = picker(v.presets, v.preset, i => cmd(C.preset, i));
+      rows.push(row(label("Equalizer"), pick));
+    }
+    if (custom) {
+      const send = () => {
+        const g = sliders.map(s => Math.round(s.value * 10));
+        const p = x.buf(g.length * 2);
+        const dv = new DataView(x.memory.buffer);
+        g.forEach((t, i) => dv.setInt16(p + i * 2, t, true));
+        x.eq_custom(g.length, now());
+        after();
+      };
+      const cols = v.bands.map(b => {
+        const val = h("span", { text: signed(b.value) });
+        let s;
+        s = slider({ vertical: true, min: b.min, max: b.max, step: b.step, smin: v.eqMin, smax: v.eqMax, origin: 0,
+          value: b.value, label: b.label + " Hz", onInput: n => { val.textContent = signed(n); s.value = n; }, onRelease: send });
+        s.value = b.value;
+        sliders.push(s);
+        return h("div", { class: "band" }, val, s, h("span", { text: b.label }));
+      });
+      rows.push(h("div", { class: "row bands" + (rows.length ? "" : " nodiv") }, cols));
+    }
+    if (v.boost != null) {
+      boost = toggle(v.boost, b => cmd(C.boost, b));
+      rows.push(row(label("Playtime Boost"), boost));
+    }
+    const el = section("SOUND", rows);
+    el.upd = v => {
+      if (pick) pick.set(v.preset);
+      sliders.forEach((s, i) => { s.update(v.bands[i].value); });
+      if (boost) boost.set(v.boost);
+    };
+    return el;
+  }, el => el.upd(v));
+}
+
+function lightsPart(v) {
+  const l = v.light;
+  if (!l) return null;
+  const key = JSON.stringify([l.on, l.effects, l.hasBrightness, l.hasTemp, l.hasPreset, l.hasColor, v.swatches]);
+  return part("lights", key, () => {
+    const rows = [];
+    const on = toggle(l.on, b => cmd(C.lightOn, b));
+    rows.push(row(label("Light show"), on));
+    let fx, br, brText, tp, tpText, pal, cyc, sw;
+    if (l.on && l.effects.length) {
+      fx = picker(l.effects, l.effect, i => cmd(C.lightEffect, i));
+      rows.push(row(label("Effect"), fx));
+    }
+    if (l.on && l.hasBrightness) {
+      brText = h("span", { class: "value fixed", style: "min-width:40px" });
+      br = slider({ min: 0, max: 100, step: 1, value: l.brightness, label: "Brightness",
+        onInput: n => brText.textContent = Math.round(n) + "%", onRelease: n => cmd(C.lightBrightness, n) });
+      rows.push(row(h("span", { class: "fixed", style: "min-width:90px", text: "Brightness" }), br, brText));
+    }
+    if (l.on && l.hasTemp) {
+      tpText = h("span", { class: "value fixed", style: "min-width:40px" });
+      tp = slider({ min: 0, max: 100, step: 1, value: l.temp, label: "Temperature",
+        onInput: n => tpText.textContent = Math.round(n), onRelease: n => cmd(C.lightTemp, n) });
+      rows.push(row(h("span", { class: "fixed", style: "min-width:90px", text: "Temperature" }), tp, tpText));
+    }
+    if (l.on && l.hasPreset) {
+      pal = segmented(["1", "2", "3", "4"], l.preset, i => cmd(C.lightPreset, i));
+      rows.push(row(h("span", { class: "fixed", style: "min-width:90px", text: "Palette" }), pal));
+    }
+    if (l.on && l.hasColor) {
+      cyc = toggle(l.cycle, b => cmd(C.lightCycle, b));
+      rows.push(row(label("Colour cycle"), cyc));
+      const bs = v.swatches.map((c, i) => h("button", { style: "background:" + c, "aria-label": "Colour " + (i + 1),
+        onclick: () => cmd(C.lightColor, i) }));
+      sw = h("div", { class: "swatches" }, bs);
+      sw.set = (i, off) => { bs.forEach((b, j) => b.setAttribute("aria-pressed", String(j === i))); sw.classList.toggle("dim", off); };
+      rows.push(row(sw));
+    }
+    const el = section("LIGHTS", rows);
+    el.upd = v => {
+      const l = v.light;
+      on.set(l.on);
+      if (fx) fx.set(l.effect);
+      if (br) { br.update(l.brightness); brText.textContent = l.brightness + "%"; }
+      if (tp) { tp.update(l.temp); tpText.textContent = l.temp; }
+      if (pal) pal.set(l.preset);
+      if (cyc) cyc.set(l.cycle);
+      if (sw) sw.set(l.cycle ? -1 : l.color, l.colorOff);
+    };
+    return el;
+  }, el => el.upd(v));
+}
+
+function multiPart(v) {
+  if (!v.hasLink && !v.hasQuality) return null;
+  return part("multi", [v.hasLink, v.hasQuality].join(), () => {
+    const rows = [];
+    let seg, q;
+    if (v.hasLink) {
+      seg = segmented(["Off", "PartyBoost", "Auracast"], link, i => { link = i; cmd(C.link, i); });
+      rows.push(row(seg));
+    }
+    if (v.hasQuality) {
+      q = toggle(v.quality, b => cmd(C.quality, b));
+      rows.push(row(label("High-quality Auracast"), q));
+    }
+    const el = section("MULTI-SPEAKER", rows);
+    el.upd = v => { if (seg) seg.set(link); if (q) q.set(v.quality); };
+    return el;
+  }, el => el.upd(v));
+}
+
+function speakerPart(v) {
+  return part("speaker", [v.feedback != null, v.hasTimers].join(), () => {
+    const count = h("span", { class: "count", hidden: true });
+    const input = h("input", { class: "nameinput", "aria-label": "Speaker name", spellcheck: "false", autocomplete: "off" });
+    const shown = () => view && (view.name || "");
+    input.addEventListener("focus", () => { count.hidden = false; counter(); });
+    input.addEventListener("blur", () => { count.hidden = true; input.value = shown(); });
+    input.addEventListener("input", counter);
+    input.addEventListener("keydown", e => {
+      if (e.key === "Escape") input.blur();
+      if (e.key !== "Enter") return;
+      const n = input.value.trim();
+      if (n && n !== shown()) {
+        const b = new TextEncoder().encode(n);
+        put(b);
+        x.rename(b.length, now());
+        after();
+      }
+      input.blur();
+    });
+    function counter() { const n = [...input.value].length; count.textContent = n + "/16"; count.classList.toggle("over", n > 16); }
+    const rows = [row(h("span", { class: "fixed", text: "Name" }), count, input)];
+    let fb, sb, po;
+    if (v.feedback != null) rows.push(row(label("Feedback tones"), fb = toggle(v.feedback, b => cmd(C.feedback, b))));
+    if (v.hasTimers) {
+      rows.push(row(label("Auto standby"), sb = toggle(v.standby, b => cmd(C.standby, b))));
+      rows.push(row(label("Auto power-off"), po = toggle(v.powerOff, b => cmd(C.powerOff, b))));
+    }
+    rows.push(row(label("Find speaker"), h("button", { class: "textbtn", text: "Play Sound", onclick: () => cmd(C.identify) })));
+    const el = section("SPEAKER", rows);
+    el.upd = v => {
+      if (document.activeElement !== input) input.value = v.name;
+      if (fb) fb.set(v.feedback);
+      if (sb) sb.set(v.standby);
+      if (po) po.set(v.powerOff);
+    };
+    return el;
+  }, el => el.upd(v));
+}
+
+function aboutPart(v) {
+  if (!v.info.length) return null;
+  return part("about", JSON.stringify(v.info), () => section("ABOUT THIS SPEAKER", v.info.map(r =>
+    h("div", { class: "row info" + (r.sub ? " subrow nodiv" : "") },
+      h("span", { class: "label", text: r.label }), h("span", { class: "value", text: r.value })))));
+}
+
+function emptyPart(probing) {
+  const supported = !!navigator.bluetooth;
+  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent);
+  const icon = svg(72, ICON.speaker, { fill: "#a1a1a6", "fill-rule": "evenodd" });
+  if (!supported) {
+    return h("div", { class: "empty" }, icon, h("h1", { text: "Bluetooth isn't available here" }),
+      h("p", { text: ios
+        ? "iPhone and iPad browsers can't use Bluetooth. Open this page in Chrome or Edge on a computer or an Android phone."
+        : "Open this page in Chrome or Edge on Windows, macOS, Linux, ChromeOS or Android." }));
+  }
+  if (probing) {
+    return h("div", { class: "empty" }, icon, h("h1", { text: "Connecting…" }), h("p", { text: devName }));
+  }
+  return h("div", { class: "empty" }, icon, h("h1", { text: "Connect a speaker" }),
+    h("p", { text: "Turn on your JBL speaker and keep it nearby." }),
+    h("div", { class: "actions" },
+      h("button", { class: "pillbtn", text: "Connect", onclick: () => connect(false) }),
+      h("button", { class: "textbtn", text: "Show all Bluetooth devices", onclick: () => connect(true) })));
+}
+
+function render() {
+  const main = document.getElementById("main");
+  const ready = conn && view && view.phase === "ready";
+  const probing = conn ? !view || view.phase === "probing" : !!devName;
+  if (view && view.phase === "failed") { const m = "This speaker didn't answer. It may not be supported yet."; view = null; return end(m); }
+  const busy = ready && view.busy;
+  document.getElementById("status").textContent = probing ? "Connecting…" : ready ? "Connected" : "Not connected";
+  document.getElementById("dot").style.background = probing || busy ? "var(--orange)" : ready ? "var(--green)" : "var(--secondary)";
+  const kids = [];
+  if (error) kids.push(h("div", { class: "error", text: error }));
+  if (ready) {
+    kids.push(headPart(view), playbackPart(view), soundPart(view), lightsPart(view), multiPart(view), speakerPart(view),
+      aboutPart(view));
+  } else {
+    for (const k in built) delete built[k];
+    kids.push(emptyPart(probing));
+  }
+  const want = kids.filter(Boolean);
+  if (want.length !== main.children.length || want.some((k, i) => main.children[i] !== k)) main.replaceChildren(...want);
+}
+
+// ---- demo (#demo): a simulated V5 speaker, for previews without hardware ----
+function demoSpeaker() {
+  const enc = s => [...new TextEncoder().encode(s)];
+  const t = new Map([
+    [0x0004, [0x21, 0x69]], [0x0005, [1]], [0x0006, enc("Demo Xtreme 5")], [0x0008, enc("DEMO000001")],
+    [0x000A, [0x50, 0x1B, 0x6A, 0x00, 0x00, 0x01]], [0x000C, [1, 4, 2]], [0x000D, [80]], [0x0C40, [0x80]],
+    [0x2006, [0]], [0x0013, [0x08, 0x87]], [0x0012, [0xFF, 0x7F]], [0x2D42, [12]], [0x2D49, [1]], [0x2005, [0]],
+    [0x2C03, [0]], [0x0D00, [0x90]], [0x0D40, [0x88]], [0x0D80, [0, 0x00, 0x40, 0xFF]],
+  ]);
+  // 0E02 parametric EQ: category, band count at [2], 13-byte bands from [19], gain f32 BE at band[5].
+  const eq = new Uint8Array(19 + 7 * 13);
+  eq[0] = 0xC1; eq[2] = 7;
+  [3, 1.5, 0, -1, 0, 2, 4].forEach((g, i) => new DataView(eq.buffer).setFloat32(19 + i * 13 + 5, g));
+  t.set(0x0E02, [...eq]);
+  const u16 = (b, i) => b[i] | b[i + 1] << 8;
+  const packet = (cmd, payload) => new Uint8Array([0x00, 0xDD, cmd & 255, cmd >> 8, 1, 0, payload.length & 255, payload.length >> 8, ...payload]);
+  const entry = id => { const v = t.get(id); return [id & 255, id >> 8, v.length & 255, v.length >> 8, ...v]; };
+  let acc = [];
+  return {
+    write(b) {
+      if (b[1] !== 0xDD) return Promise.resolve();           // legacy probe: stay silent like a V5 speaker
+      const cmd = u16(b, 2), count = b[4], idx = b[5], len = u16(b, 6);
+      if (idx === 0) acc = [];
+      acc.push(...b.slice(8, 8 + len));
+      if (idx + 1 < count) return Promise.resolve();
+      const p = acc;
+      const out = [0, 0];
+      if (cmd === 1) {
+        for (let i = 0; i + 1 < p.length; i += 2) {
+          const id = u16(p, i);
+          if (t.has(id)) out.push(...entry(id));
+        }
+      } else if (cmd === 2) {
+        for (let i = 0; i + 3 < p.length;) {
+          const id = u16(p, i), n = u16(p, i + 2);
+          if (id === 0x0E01) setTimeout(() => onData(packet(3, [0, 0, ...entry(0x0E02)])), 30);   // EQ query → notify
+          else t.set(id, p.slice(i + 4, i + 4 + n));
+          i += 4 + n;
+        }
+      }
+      setTimeout(() => onData(packet(cmd, out)), 15);
+      return Promise.resolve();
+    },
+  };
+}
+
+// ---- start ----
+(async () => {
+  try {
+    const bytes = Uint8Array.from(atob(WASM_B64), c => c.charCodeAt(0));
+    x = (await WebAssembly.instantiate(bytes, {})).instance.exports;
+  } catch (e) {
+    error = "Couldn't load: " + e.message;
+    return render();
+  }
+  render();
+  if (location.hash === "#demo") { devName = "Demo speaker"; begin(demoSpeaker()); }
+})();
+window.addEventListener("error", e => { error = String(e.message); render(); });
+</script>
+</body>
+</html>

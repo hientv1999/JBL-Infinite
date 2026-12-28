@@ -1,6 +1,6 @@
 # Infinite
 
-Small tray app for Windows, macOS and Linux that controls JBL portable speakers over Bluetooth LE, speaking the same protocol as the official apps.
+Small tray app for Windows, macOS and Linux that controls JBL portable speakers over Bluetooth LE, speaking the same protocol as the official apps. Also runs as a single web page, no install: [web/index.html](web/index.html).
 
 Independent open-source project. Not affiliated with or endorsed by HARMAN or JBL. "JBL" is a trademark of HARMAN International.
 
@@ -41,9 +41,18 @@ tools/bundle-macos.sh                      # dist/Infinite.app (needed for the B
 ```
 
 - Rust 1.95+.
-- Linux: `pkg-config libdbus-1-dev libxkbcommon-dev`; BlueZ at runtime.
+- Linux: `pkg-config libdbus-1-dev libxkbcommon-dev libfontconfig1-dev`; BlueZ at runtime.
 - macOS: grant Bluetooth to the app (or to your terminal when running from it): System Settings › Privacy & Security › Bluetooth.
 - `infinite --tray` starts without opening the window if a speaker was used before.
+
+### Web
+
+- `tools/build-web.sh` → `web/index.html`: one self-contained file (~185 KB; the Rust core as inline wasm). Needs `rustup target add wasm32-unknown-unknown`.
+- Host it anywhere over HTTPS (Web Bluetooth requires it; `localhost` also works).
+- Chrome / Edge on Windows, macOS, Linux, ChromeOS, Android. Not Safari, Firefox or any iOS browser (no Web Bluetooth).
+- No advert data in the browser, so it probes the speaker: legacy info (`AA 11`), then V5 product ID.
+- Same controls as the app. No tray or auto-reconnect: the browser asks for the speaker on each visit.
+- `index.html#demo`: simulated Xtreme 5, for previews without hardware.
 
 ### Windows
 
@@ -61,6 +70,7 @@ tools/bundle-macos.sh                      # dist/Infinite.app (needed for the B
 | `crates/proto` | `no_std`, no deps. Frames, model table, EQ, session state machine. |
 | `crates/ble` | btleplug transport: scan, connect, one request in flight, background client. |
 | `crates/app` | Slint window + native tray. |
+| `crates/web` | Web app: wasm core (session, request runner, view JSON) + `page.html` (Web Bluetooth, UI). |
 
 Protocol notes: [docs/PROTOCOL.md](docs/PROTOCOL.md).
 

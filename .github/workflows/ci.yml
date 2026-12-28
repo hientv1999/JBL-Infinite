@@ -15,14 +15,18 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy, rustfmt
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       - name: Linux deps
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libxkbcommon-dev
-      - run: cargo fmt -p infinite-proto -p infinite-ble -p infinite --check
+        run: sudo apt-get update && sudo apt-get install -y pkg-config libdbus-1-dev libxkbcommon-dev libfontconfig1-dev
+      - run: cargo fmt -p infinite-proto -p infinite-ble -p infinite -p infinite-web --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build --release -p infinite
+      - name: Web (wasm)
+        if: runner.os == 'Linux'
+        run: cargo build --release --target wasm32-unknown-unknown -p infinite-web
       - name: Size
         shell: bash
         run: ls -l target/release/infinite* | grep -v '\.d$'

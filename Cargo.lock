@@ -2100,6 +2100,13 @@ name = "infinite-proto"
 version = "0.1.0"
 
 [[package]]
+name = "infinite-web"
+version = "0.1.0"
+dependencies = [
+ "infinite-proto",
+]
+
+[[package]]
 name = "input"
 version = "0.10.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"

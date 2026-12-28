@@ -6,6 +6,7 @@
 slint::include_modules!();
 
 mod glyph;
+mod view;
 
 use std::cell::RefCell;
 use std::path::PathBuf;
@@ -13,8 +14,8 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use glyph::{poly, seg};
-use infinite_ble::proto::eq::{self, cat};
-use infinite_ble::proto::light::{self, Kit};
+use infinite_ble::proto;
+use infinite_ble::proto::light;
 use infinite_ble::proto::session::cap;
 use infinite_ble::proto::{Action, EqKind, Model, Proto, State, feat};
 use infinite_ble::{Client, Command, DeviceId, Event, Found};
@@ -22,60 +23,16 @@ use slint::{
     CloseRequestResponse, ComponentHandle, Image, Model as _, ModelRc, Rgba8Pixel, SharedPixelBuffer, SharedString,
     Timer, TimerMode, VecModel,
 };
+use view::{
+    DEFAULT_TIMER_SECS, SWATCHES, band_shape, info_rows, is_custom, light_color_off, light_effects, light_kit,
+    preset_index, presets, source,
+};
 
 /// Scan at startup to reconnect the last speaker.
 const AUTOCONNECT_SCAN: Duration = Duration::from_secs(30);
 /// Scan while the window shows the speaker list.
 const WINDOW_SCAN: Duration = Duration::from_secs(60);
 const MAX_FOUND: usize = 24;
-/// Default timer when turning auto standby / power-off on without a known value.
-const DEFAULT_TIMER_SECS: u16 = 1800;
-
-/// Light colours. Pure red: JBL Portable sends near-reds as `FF0000`.
-const SWATCHES: [[u8; 3]; 9] = [
-    [0xFF, 0x00, 0x00],
-    [0xFF, 0x6A, 0x00],
-    [0xFF, 0xD0, 0x00],
-    [0x00, 0xFF, 0x40],
-    [0x00, 0xE5, 0xFF],
-    [0x00, 0x40, 0xFF],
-    [0x8A, 0x00, 0xFF],
-    [0xFF, 0x00, 0xA0],
-    [0xFF, 0xFF, 0xFF],
-];
-
-const BANDS7: [&str; 7] = ["125", "250", "500", "1k", "2k", "4k", "8k"];
-const BANDS3: [&str; 3] = ["Bass", "Mid", "Treble"];
-const PRESETS7: [(&str, u8); 5] = [
-    ("JBL Signature", cat::SIGNATURE),
-    ("Vocal", cat::VOCAL),
-    ("Energetic", cat::ENERGETIC),
-    ("Chill", cat::CHILL),
-    ("Custom", cat::CUSTOM),
-];
-const PRESETS3: [(&str, u8); 2] = [("JBL Signature", 0x01), ("Custom", cat::CUSTOM_LEVELS)];
-
-fn presets(kind: EqKind) -> &'static [(&'static str, u8)] {
-    match kind {
-        EqKind::Parametric7 | EqKind::V5Parametric => &PRESETS7,
-        EqKind::Simple3 => &PRESETS3,
-        // Levels7 presets need app-computed filters; quantized V5 has none.
-        _ => &[],
-    }
-}
-
-/// Band labels and (min, max, step) per EQ family. Levels7 and Simple3 ranges are unverified.
-fn band_shape(kind: EqKind) -> Vec<(&'static str, f32, f32, f32)> {
-    match kind {
-        EqKind::Parametric7 | EqKind::V5Parametric | EqKind::V5Quantized => {
-            BANDS7.iter().enumerate().map(|(i, l)| (*l, eq::gain_range(i).0, eq::gain_range(i).1, 0.5)).collect()
-        }
-        EqKind::Levels7 => BANDS7.iter().map(|l| (*l, -6.0, 6.0, 1.0)).collect(),
-        EqKind::Simple3 => BANDS3.iter().map(|l| (*l, -6.0, 6.0, 1.0)).collect(),
-        _ => Vec::new(),
-    }
-}
-
 /// Tray glyph: infinity sign, anti-aliased, neutral grey
 /// (macOS gets no template image, so it must read on light and dark menu bars).
 fn tray_icon() -> Image {
@@ -133,102 +90,6 @@ fn set_icons(ui: &Main, scale: f32) {
 
 fn battery(s: &State) -> String {
     s.battery.map_or_else(String::new, |b| format!("{}%{}", b.percent, if b.charging { " charging" } else { "" }))
-}
-
-fn source(s: &State) -> String {
-    let names = ["None", "Bluetooth", "AUX", "Receiver", "FM radio", "DAB radio"];
-    s.audio_source
-        .map_or_else(String::new, |x| names.get(x as usize).map_or_else(|| format!("Other ({x})"), |n| (*n).into()))
-}
-
-fn duration(min: u32) -> String {
-    match (min / 60, min % 60) {
-        (0, m) => format!("{m} min"),
-        (h, m) => format!("{h} h {m} min"),
-    }
-}
-
-/// "About this speaker" rows, only for what the speaker reported.
-/// What the model table says the model supports (from the official app's per-model config).
-fn model_support(m: &Model) -> [(&'static str, String); 3] {
-    let proto = match m.proto {
-        Proto::Legacy => "Legacy (Bluetooth LE)",
-        Proto::LegacyBrEdr => "Legacy over classic Bluetooth",
-        Proto::V5 => "V5",
-        Proto::Unsupported => "Not supported",
-    };
-    let eq = match m.eq {
-        EqKind::Parametric7 => "7-band parametric",
-        EqKind::Levels7 => "7-band levels",
-        EqKind::Simple3 => "Bass / mid / treble",
-        EqKind::OutdoorIndoor => "Outdoor / indoor",
-        EqKind::V5Parametric => "V5 parametric",
-        EqKind::V5Quantized => "V5 7-band",
-        EqKind::None => "None",
-        EqKind::Unknown => "Unknown",
-    };
-    let names = [
-        (feat::FEEDBACK, "Feedback tones"),
-        (feat::PRESET_EQ, "EQ presets"),
-        (feat::PLAYTIME_BOOST, "Playtime Boost"),
-        (feat::AURACAST, "Auracast"),
-        (feat::AURACAST_QUALITY, "Auracast quality"),
-        (feat::USAGE, "Usage time"),
-        (feat::AUTO_POWER_OFF, "Auto power-off"),
-        (feat::LONG_LASTING_STEREO, "Long-lasting stereo"),
-        (feat::FACTORY_RESET, "Factory reset"),
-        (feat::LIGHT, "Light show"),
-        (feat::BASS_BOOST, "Bass boost"),
-    ];
-    let feats: Vec<_> = names.iter().filter(|(f, _)| m.has(*f)).map(|(_, n)| *n).collect();
-    let feats = if feats.is_empty() { "None".into() } else { feats.join(", ") };
-    [("Protocol", proto.into()), ("Equalizer", eq.into()), ("Features", feats)]
-}
-
-fn info_rows(m: Option<&Model>, s: &State) -> Vec<InfoRow> {
-    let mut v = Vec::new();
-    let item = |label: &str, value: String, sub| InfoRow { label: label.into(), value: value.into(), sub };
-    let row = |label: &str, value: String| item(label, value, false);
-    if let Some(m) = m {
-        v.push(row("Model", m.name.into()));
-    }
-    if let Some(p) = s.pid.or(m.map(|m| m.pid)) {
-        v.push(row("Product ID", format!("{p:04X}")));
-        for (label, value) in m.map(model_support).into_iter().flatten() {
-            v.push(item(label, value, true));
-        }
-    }
-    if let Some(f) = &s.firmware {
-        v.push(row("Firmware", f.clone()));
-    }
-    if let Some(x) = &s.serial {
-        v.push(row("Serial number", x.clone()));
-    }
-    if let Some(a) = s.mac {
-        v.push(row("Bluetooth address", a.map(|b| format!("{b:02X}")).join(":")));
-    }
-    if let Some(n) = s.linked {
-        v.push(row("Linked devices", n.to_string()));
-    }
-    if let Some(c @ 1..=2) = s.channel {
-        v.push(row("Stereo channel", if c == 1 { "Left" } else { "Right" }.into()));
-    }
-    if let Some(r) = s.role {
-        // Legacy and V5 number the roles differently.
-        let names = match m.map(|m| m.proto) {
-            Some(Proto::V5) => ["Normal", "Secondary", "Primary", "Subwoofer"],
-            _ => ["Normal", "Primary", "Secondary", "Standby"],
-        };
-        v.push(row("Party role", names.get(r as usize).map_or_else(|| format!("Other ({r})"), |s| (*s).into())));
-    }
-    if let Some(b) = s.auracast_support {
-        v.push(row("Auracast", if b { "Supported" } else { "Not supported" }.into()));
-    }
-    if let Some((on, play)) = s.usage {
-        v.push(row("Total power-on time", duration(on)));
-        v.push(row("Total playing time", duration(play)));
-    }
-    v
 }
 
 fn speaker_row(f: &Found) -> SpeakerRow {
@@ -473,7 +334,13 @@ impl App {
         ui.set_model(m.map_or_else(|| "Unknown model".into(), |m| m.name.to_owned()).into());
         ui.set_battery(s.battery.map_or(-1, |b| b.percent.into()));
         ui.set_charging(s.battery.is_some_and(|b| b.charging));
-        update_rows(&w.info, info_rows(m, s));
+        update_rows(
+            &w.info,
+            info_rows(m, s)
+                .into_iter()
+                .map(|r| InfoRow { label: r.label.into(), value: r.value.into(), sub: r.sub })
+                .collect(),
+        );
 
         // Where play/volume can't be set, the speaker's values are fixed (Flip 7): don't show them.
         let control = m.is_some_and(|m| m.player_control()) && s.unsupported & cap::PLAYER == 0;
@@ -488,7 +355,7 @@ impl App {
         let shape = band_shape(kind);
         let pre = presets(kind);
         ui.set_has_eq(!shape.is_empty() && (s.eq.is_some() || s.unsupported & cap::EQ == 0));
-        let custom = s.eq.as_ref().is_some_and(|e| matches!(e.active, cat::CUSTOM | cat::CUSTOM_LEVELS));
+        let custom = s.eq.as_ref().is_some_and(|e| is_custom(e.active));
         ui.set_eq_custom(pre.is_empty() || custom);
         if prev.is_none_or(|p| p.eq != s.eq) || w.bands.row_count() != shape.len() {
             let gains = s.eq.as_ref().map(|e| e.custom.as_slice()).unwrap_or(&[]);
@@ -507,13 +374,7 @@ impl App {
             ui.set_eq_min(shape.iter().map(|b| b.1).fold(0.0, f32::min));
             ui.set_eq_max(shape.iter().map(|b| b.2).fold(0.0, f32::max));
             update_rows(&w.presets, pre.iter().map(|(n, _)| SharedString::from(*n)).collect());
-            let active = s.eq.as_ref().map(|e| e.active);
-            let idx = active.and_then(|a| {
-                pre.iter().position(|(_, c)| *c == a).or_else(|| {
-                    // Any custom category maps to the "Custom" entry.
-                    matches!(a, cat::CUSTOM | cat::CUSTOM_LEVELS).then(|| pre.len().saturating_sub(1))
-                })
-            });
+            let idx = preset_index(kind, s);
             ui.set_preset(idx.map_or(0, |i| i as i32));
         }
 
@@ -546,7 +407,7 @@ impl App {
             let (cycle, rgb) = l.color.unwrap_or((false, [0; 3]));
             ui.set_light_cycle(cycle);
             ui.set_light_color(SWATCHES.iter().position(|&c| c == rgb).map_or(-1, |i| i as i32));
-            ui.set_light_color_off(cycle || l.effect == Some(light::effect::NEON));
+            ui.set_light_color_off(light_color_off(s));
             let pl = prev.map(|p| p.light);
             if pl.is_none_or(|p| p.brightness != l.brightness) {
                 ui.set_light_brightness(l.brightness.unwrap_or(0).into());
@@ -689,7 +550,7 @@ fn wire(ui: &Main) {
     ui.on_preset_chosen(|i| {
         with_app(|a| {
             let Some(&(_, c)) = presets(a.eq_kind()).get(i as usize) else { return };
-            if matches!(c, cat::CUSTOM | cat::CUSTOM_LEVELS) {
+            if is_custom(c) {
                 let gains = a.win.as_ref().map(|w| w.bands.iter().map(|b| b.value).collect()).unwrap_or_default();
                 a.run(Action::EqCustom(gains));
             } else {
@@ -746,15 +607,6 @@ fn wire(ui: &Main) {
             a.run(Action::LinkMode(i as u8));
         });
     });
-}
-
-/// Light controls, for V5 models with lights.
-fn light_kit(m: Option<&Model>) -> Option<Kit> {
-    m.filter(|m| m.proto == Proto::V5 && m.has(feat::LIGHT)).and_then(|m| light::kit(m.pid))
-}
-
-fn light_effects(m: Option<&Model>, s: &State) -> &'static [u8] {
-    m.map_or(&[], |m| light::effects(m.pid, s.firmware.as_deref()))
 }
 
 fn select_backend() -> Result<(), slint::PlatformError> {

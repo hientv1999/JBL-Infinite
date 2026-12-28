@@ -736,11 +736,14 @@ impl Session {
             return;
         }
         let on_via_brightness = self.light_kit().is_some_and(|k| k.on_via_brightness);
+        let mut pid = None;
         let s = &mut self.state;
         let before = s.clone();
         for (id, v) in m.features() {
             let b0 = v.first().copied();
             match id {
+                // Bytes in display order (`21 68` = 2168).
+                f::PRODUCT_ID if v.len() >= 2 => pid = Some(u16::from_be_bytes([v[0], v[1]])),
                 f::HEARTBEAT if m.cmd == v5::NOTIFY => {
                     let body = v5::set(&[(f::HEARTBEAT, &[][..])]);
                     fed.write_back.extend(v5::packets(v5::DIRECT, v5::TO_DEVICE, &body, self.max_write));
@@ -787,7 +790,16 @@ impl Session {
                 _ => {}
             }
         }
+        if pid.is_some() {
+            s.pid = pid;
+        }
         fed.changed |= *s != before;
+        // Speakers found without an advert (web) learn their model here.
+        if let Some(p) = pid
+            && self.model.is_none_or(|m| m.pid != p)
+        {
+            self.model = lookup(p);
+        }
     }
 }
 
@@ -961,6 +973,13 @@ mod tests {
         assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_BRIGHTNESS, &[0x32])])));
         let r = s.requests(&Action::LightPreset(3));
         assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_PRESET, &[3])])));
+    }
+
+    #[test]
+    fn v5_product_id_sets_model() {
+        let mut s = Session::new(None, Proto::V5);
+        feed(&mut s, &v5_reply(&[(v5::feat::PRODUCT_ID, &[0x21, 0x68])]));
+        assert_eq!((s.state.pid, s.model.map(|m| m.name)), (Some(0x2168), Some("Go 5")));
     }
 
     #[test]
