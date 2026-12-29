@@ -251,6 +251,10 @@ async function connect() {
 }
 function disconnect() { end(""); }
 
+// Browsers can be slow to fire gattserverdisconnected (speaker powered off); the core also
+// ends the session after a run of unanswered requests.
+setInterval(() => { if (conn && conn.device && !conn.device.gatt.connected) end("The speaker disconnected."); }, 2000);
+
 // ---- polls (only while the page is visible, except battery) ----
 setInterval(() => { if (!document.hidden && x && x.idle()) cmd(C.player); }, PLAYER_POLL);
 setInterval(() => { cmd(C.battery); if (!document.hidden) cmd(C.usage); }, SLOW_POLL);
@@ -653,6 +657,7 @@ function render() {
   const ready = conn && view && view.phase === "ready";
   const probing = conn ? !view || view.phase === "probing" : !!devName;
   if (view && view.phase === "failed") { const m = "This speaker didn't answer. It may not be supported yet."; view = null; return end(m); }
+  if (view && view.phase === "lost") { view = null; return end("The speaker stopped responding. It may be off or out of range."); }
   const busy = ready && view.busy;
   document.getElementById("status").textContent = probing ? "Connecting…" : ready ? "Connected" : "Not connected";
   document.getElementById("dot").style.background = probing || busy ? "var(--orange)" : ready ? "var(--green)" : "var(--secondary)";

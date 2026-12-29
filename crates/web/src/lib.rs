@@ -28,6 +28,11 @@ const PROBE_LEGACY_MS: f64 = 2000.0;
 const PROBE_V5_MS: f64 = 3000.0;
 /// Quiet time that ends the legacy info burst during the probe.
 const PROBE_SETTLE_MS: f64 = 300.0;
+/// Link lost: this many requests in a row unanswered and nothing received for `LOST_MS`.
+/// Browsers can be slow to report a speaker that powered off. Some speakers ignore
+/// unsupported requests, so one or two silent requests alone aren't enough.
+const LOST_REQUESTS: u8 = 3;
+const LOST_MS: f64 = 8000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -37,6 +42,8 @@ pub enum Phase {
     ProbeV5,
     Ready,
     Failed,
+    /// The speaker went silent.
+    Lost,
 }
 
 struct Wait {
@@ -57,6 +64,9 @@ pub struct Core {
     cur: Option<Wait>,
     out: VecDeque<Vec<u8>>,
     changed: bool,
+    last_rx: f64,
+    /// Requests in a row that got no reply.
+    silent: u8,
 }
 
 /// Setters where only the latest value matters (slider drags).
@@ -80,6 +90,8 @@ impl Core {
             cur: None,
             out: VecDeque::new(),
             changed: true,
+            last_rx: now,
+            silent: 0,
         };
         c.out.push_back(Frame::new(op::REQ_DEV_INFO, []).encode());
         c
@@ -126,11 +138,13 @@ impl Core {
         match self.phase {
             Phase::ProbeLegacy | Phase::ProbeSettle | Phase::ProbeV5 => Some(self.probe_end),
             Phase::Ready => self.cur.as_ref().map(|w| w.settle.map_or(w.deadline, |(q, h)| q.min(h))),
-            Phase::Failed => None,
+            Phase::Failed | Phase::Lost => None,
         }
     }
 
     pub fn feed(&mut self, data: &[u8], now: f64) {
+        self.last_rx = now;
+        self.silent = 0;
         match self.phase {
             Phase::ProbeLegacy if data.first() == Some(&0xAA) => {
                 self.switch(Proto::Legacy);
@@ -154,7 +168,7 @@ impl Core {
                 self.inbox.clear();
                 return;
             }
-            Phase::ProbeLegacy | Phase::ProbeV5 | Phase::Failed => return,
+            Phase::ProbeLegacy | Phase::ProbeV5 | Phase::Failed | Phase::Lost => return,
             _ => {}
         }
         self.apply(data);
@@ -236,6 +250,12 @@ impl Core {
                         self.out.extend(w.req.writes.iter().cloned());
                     }
                     None => {
+                        self.silent += 1;
+                        if self.silent >= LOST_REQUESTS && now - self.last_rx >= LOST_MS {
+                            self.phase = Phase::Lost;
+                            self.changed = true;
+                            return;
+                        }
                         // Silent on every try: treat as unsupported so a refresh doesn't stall on it again.
                         self.s.reject(w.req.cap);
                         self.finish(false, now);
@@ -357,6 +377,7 @@ impl Core {
                 Phase::ProbeLegacy | Phase::ProbeSettle | Phase::ProbeV5 => "probing",
                 Phase::Ready => "ready",
                 Phase::Failed => "failed",
+                Phase::Lost => "lost",
             },
         );
         j.bool("busy", !self.idle());
@@ -585,6 +606,31 @@ mod tests {
         assert!(v.contains("\"model\":\"Flip 7\""), "{v}");
         assert!(v.contains("\"battery\":50"), "{v}");
         assert!(v.contains(r#"{"label":"Linked devices","value":"2","sub":false}"#), "{v}");
+    }
+
+    #[test]
+    fn silent_speaker_is_lost() {
+        let mut c = Core::new(180, 0.0);
+        drain(&mut c);
+        c.feed(&[0xAA, 0x12, 0x04, 0x00, 0x42, 0x21, 0x07], 10.0);
+        c.tick(400.0);
+        assert_eq!(c.phase, Phase::Ready);
+        // Two silent requests (1.5 s × 2 tries each) aren't enough...
+        let mut t = 400.0;
+        while c.silent < 2 {
+            t += 100.0;
+            c.tick(t);
+        }
+        assert_eq!(c.phase, Phase::Ready);
+        // ...a reply resets the count; then three in a row with nothing received is.
+        c.feed(&[0xAA, 0x12, 0x03, 0x00, 0x44, 0x32], t);
+        assert_eq!(c.silent, 0);
+        while c.phase == Phase::Ready && t < 60_000.0 {
+            t += 100.0;
+            c.tick(t);
+        }
+        assert_eq!(c.phase, Phase::Lost);
+        assert!(c.view().contains(r#""phase":"lost""#));
     }
 
     #[test]
