@@ -87,13 +87,14 @@ Replies may be split over notifications or packed several per notification [hw]:
 | `7A` | `7B` | serial | → ASCII |
 | `97` / `98` | `99` (Flip 7 0.7.6.0; JBL ONE also accepts ACK) | 7-band EQ [hw] | long frames; see EQ |
 | `9D` | `9E` | usage | `02 0C 0B` → `{id 04 u32be}`: `0B` power-on min, `0C` playback min |
-| `A0` | `A2` | create stereo/Auracast group | TLV: `01 01 a  02 01 b  03 01 c  04 01 d  05 04 <group id>  06 <n> <name ≤30>  07 <n> <partner MAC>  08 01 14` |
+| `A0` | `A2` | create stereo/Auracast group | TLV: `01 01 <1 group, 2 ungroup>  02 01 <1 stereo>  03 01 <1 primary, 2 secondary>  04 01 <channel 1 L, 2 R>  05 04 <group id>  06 <n> <name ≤30>  07 <n> <partner MAC>  08 01 14`. JBL ONE: primary first, secondary ~1 s later with the other channel; each gets the other's MAC |
 | `A1` | `A2` | Auracast group info | none → same TLV as `A0` (`04` channel, `05` group ID, `06` name, `07` partner MAC) |
 | `A8` / `A7` | `A6` | player | req `01 02 03` → `01 01 <playing> 02 01 <x> 03 01 <vol>`; empty req → empty `A6` [hw]. Set `<id> 01 <v>`: id 1 play/pause, 2 skip (0 prev, 1 next), 3 volume 0–32. Flip 7: `A7` ignored, no reply [hw]; JBL ONE never sends it. Flip 7 `A8` reply is fixed (`01 01 01 02 01 01 03 01 0F`) whether playing or idle and whatever the phone's volume: no player state there [hw] |
 | `AF` | `B0` | Auracast sound quality | `00`/`01` |
 | `B1` / `B2` | `B3` | Playtime Boost | set `00`/`01` |
 | `E7` | `E8` | Auracast assistant (speaker joins a nearby broadcast; JBL ONE, cloud-gated models) | `00` status, `01 [window]` scan, `02` stop. `E8` TLV: `01` address, `02` name, `03` status, `04` needs code, `06` code, `20`–`24` subgroup index/name/active/supported/quality. Status 0 none, 1 ok, 2 timeout; role 0 none, 1 joined, 2 broadcasting |
-| `EC` | `E8` | Auracast assistant join/leave | `01` join, `00` leave → 0 ok, 1 wrong code, 2 timeout, 3 error; layout unchecked |
+| `EC` | ACK `00 EC <r>` | Auracast assistant join/leave | join `01  01 06 <addr>  [20 01 <subgroup>]  [06 <n> <code>]`, leave `00` → r: 0 ok, 1 wrong code, 2 timeout, 3 error; ~10 s |
+| `15` `00 46 <ch>` | ACK | stereo channel switch, primary only | 1 L, 2 R |
 | `ED` | `E8` | Auracast assistant broadcast | `01` start, `00` stop; quality 0 standard, 1 high; layout unchecked |
 | `F1` | `F2` | auth (plays a tone) | `<action 1 play, 2 cancel> <seconds>` → `00` ok |
 
@@ -161,14 +162,25 @@ High-bit tokens are length-prefixed strings. Older speakers (Charge 4) pack seve
 | AuracastMode | `2004` | u8 |
 | AuracastStandardQuality | `2005` | u8 |
 | PlaytimeBoost | `2006` | `00`/`01` |
-| BassBoost | `2009` | u8 |
+| BassBoost | `2009` | bit7 on, low bits 1 Deep / 2 Punchy (off keeps the kind) |
 | IdentifyDevice | `2011` | u8 type |
 | FeedbackTone (portable) | `0C40` | bit7 on |
 | EqInfoQuery | `0E01` | `FF` = all |
 | EqInfo | `0E02` | parametric, see EQ |
 | EqInfoPortable / EqSetPortable | `0E7E` / `0E7F` | quantized 7-band (Grip-style) |
 | Party status/group/conn/role/channel | `2C00`–`2C04` | u8 each |
-| PartyGroupName / ID / Action | `2C05` / `2C06` / `2C07` | 16 / 4 / 1 |
+| PartyGroupName / ID / Action | `2C05` / `2C06` / `2C07` | 16 / 4 / 1. Stereo: `2C07` `01` on both speakers pairs, `00` unpairs; `2C04` switches channel |
+| PartyGroupType | `2C01` | 0 normal, 1 party, 2 Auracast stereo, 3 TWS, 4 LL stereo, 5 AirTouch stereo, 7/8 surround. Stereo = 2–5 |
+| Party partner MAC | `2C81` | 6 |
+| SmartEQ | `0E80` | bit7 on |
+| SleepTimer / left | `0CB1` / `0CB3` | u32le: bit31 on, s. JBL ONE uses it on home speakers only |
+| PairingMode | `0BA5` | set `01 <timeout s>`; read `01` = pairing |
+| Song / Artist | `2D43` / `2D44` | UTF-8. JBL ONE uses it on home speakers only |
+| Auracast assistant info | `0B80` | status (0 idle, 1 scanning, 2/3 joined, 4/5 scanning + joined), subgroup, group (40/41 B), subgroups |
+| … scan | `0B81` | `01`/`00`, timeout s (60) |
+| … group found | `0B82` | MAC 6, address type, flags (bit7 locked, bit6 SQ, bit5 HQ), name NUL-terminated |
+| … select | `0B83` | action (0 leave, 1 join, 2 join with code), address type, MAC 6, status `FF`, code ≤32 ASCII. Notify status: 1 ok, 2 timeout, 3 wrong code, 4 code needed |
+| … play | `0B85` | op, subgroup, quality. Join/leave = `0B85` + `0B83` in one SET |
 | LLS connection | `2C80` | u8 |
 | AudioOperation | `2D40` | 0 stop, 1 pause, 2 play, 3 prev, 4 next |
 | AudioMuteStatus | `2D41` | u8 |
@@ -190,7 +202,7 @@ Not yet checked on hardware. Encoding from JBL ONE beans; per-model controls fro
 | LightBrightness | `0D41` | bit7 on, bits6–0 level 0–100 (`7F` = keep). Grip on/off lives here (JBL ONE) |
 | LightingTemperature / LightingSpeed | `0D42` / `0D43` | as brightness |
 | LightShowShuffle | `0D44` | (effect, on) pairs |
-| BassBoostLight | `0D45` | u8 |
+| BassBoostLight | `0D45` | `01` on |
 | LightColorPresets | `0D46` | palette 1–4 |
 | LightingCustomColor | `0D47` | RGB |
 | LightingEffectInfoList | `0D4A` | 7 B each: effect, active, loop, colour ID, RGB |
@@ -223,7 +235,10 @@ Preset curves (7-band, 48 kHz) are in `crates/proto/src/eq.rs` (`PRESETS_7`), fr
 
 ## To verify on hardware
 
-- `6A` Auracast/PartyBoost and `A0` stereo on Flip 7 + Xtreme 4.
+- `6A` Auracast/PartyBoost and `A0` stereo on Flip 7 + Xtreme 4; `A1` reply; `15 00 46` channel switch.
+- `E7`/`EC` Auracast assistant: which legacy models answer; `E8` TLV order.
+- V5 stereo: whether `2C04` right after `2C07` sets the channel; partner MAC needed.
+- V5 extras (`2009`, `0E80`, `0CB1`, `0BA5`, `0011`/`004F`, `0D45`/`0D61`/`0D62`, `0B80`–`0B85`): which portables answer.
 - V5 `0BA3`/`0BA4` paired devices: which models answer; whether the list is pushed on change.
 - Legacy speakers report only a linked-device count (token `45`); no names.
 - Flip 6 over BR/EDR GATT from macOS/Windows/Linux.

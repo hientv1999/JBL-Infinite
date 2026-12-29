@@ -7,6 +7,7 @@ extern crate alloc;
 extern crate std;
 
 pub mod adv;
+pub mod assist;
 mod catalog;
 pub mod eq;
 pub mod frame;
@@ -16,6 +17,7 @@ pub mod light;
 pub mod model;
 pub mod paired;
 pub mod session;
+pub mod stereo;
 pub mod v5;
 
 pub use catalog::MODELS;

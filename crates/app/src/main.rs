@@ -17,6 +17,7 @@ use glyph::{poly, seg};
 use infinite_ble::proto;
 use infinite_ble::proto::light;
 use infinite_ble::proto::session::cap;
+use infinite_ble::proto::stereo;
 use infinite_ble::proto::{Action, EqKind, Model, Proto, State, feat};
 use infinite_ble::{Client, Command, DeviceId, Event, Found};
 use slint::{
@@ -24,8 +25,9 @@ use slint::{
     Timer, TimerMode, VecModel,
 };
 use view::{
-    DEFAULT_TIMER_SECS, SWATCHES, band_shape, info_rows, is_custom, light_color_off, light_effects, light_kit,
-    paired_rows, preset_index, presets, source,
+    BASS_BOOST, DEFAULT_TIMER_SECS, SLEEP_MINUTES, SUNSET_MINUTES, SWATCHES, assist_note, band_shape, broadcast_rows,
+    broadcasts, info_rows, is_custom, light_color_off, light_effects, light_kit, paired_rows, preset_index, presets,
+    sleep_left, source, stereo_view, timer_index, timer_labels,
 };
 
 /// Scan at startup to reconnect the last speaker.
@@ -159,6 +161,8 @@ struct Win {
     info: Rc<VecModel<InfoRow>>,
     effects: Rc<VecModel<SharedString>>,
     paired: Rc<VecModel<PairedDevice>>,
+    broadcasts: Rc<VecModel<BroadcastRow>>,
+    partners: Rc<VecModel<SpeakerRow>>,
     /// Last state pushed to the UI. Sliders only move when the speaker's value changes,
     /// so a battery update can't yank a slider the user is dragging.
     shown: Option<State>,
@@ -183,6 +187,8 @@ struct App {
     error: String,
     last: Option<String>,
     link: i32,
+    /// Picking the other speaker for a stereo pair.
+    choosing: bool,
 }
 
 thread_local! {
@@ -234,6 +240,27 @@ impl App {
         }
     }
 
+    /// Found speakers of the connected model, other than it: stereo partner candidates.
+    fn partners(&self) -> Vec<usize> {
+        let Some(pid) = self.model.flatten().map(|m| m.pid) else { return Vec::new() };
+        let me = self.last.as_deref();
+        (0..self.found.len())
+            .filter(|&i| self.found[i].adv.pid == pid && Some(&*self.found[i].id.to_string()) != me)
+            .collect()
+    }
+
+    fn pair_with(&mut self, i: usize) {
+        let Some(&k) = self.partners().get(i) else { return };
+        let ch = self.win.as_ref().map_or(0, |w| w.ui.get_pair_channel());
+        let ch = if ch == 1 { stereo::RIGHT } else { stereo::LEFT };
+        let f = &self.found[k];
+        self.client.send(Command::Stereo(f.id.clone(), Some(f.adv), ch));
+        self.choosing = false;
+        self.stop_scan();
+        self.error.clear();
+        self.sync();
+    }
+
     fn on_event(&mut self, e: Event) {
         #[cfg(debug_assertions)]
         match &e {
@@ -266,11 +293,12 @@ impl App {
                 self.last = Some(id);
                 self.stop_scan();
             }
-            Event::State(s) => self.state = s,
+            Event::State(s) => self.state = *s,
             Event::Busy(b) => self.busy = b,
             Event::Disconnected => {
                 let was = self.model.take().is_some() || self.connecting;
                 self.connecting = false;
+                self.choosing = false;
                 self.busy = false;
                 self.state = State::default();
                 if was && self.win.is_some() {
@@ -309,6 +337,11 @@ impl App {
     fn sync_window(&mut self) {
         let kind = self.eq_kind();
         let model = self.model;
+        let partners: Vec<SpeakerRow> = if self.choosing {
+            self.partners().into_iter().map(|i| speaker_row(&self.found[i])).collect()
+        } else {
+            Vec::new()
+        };
         let Some(w) = self.win.as_mut() else { return };
         let scale = w.ui.window().scale_factor();
         if scale != w.icon_scale {
@@ -428,6 +461,51 @@ impl App {
                 ui.set_light_temp(l.temperature.unwrap_or(0).into());
             }
         }
+        ui.set_has_charging_light(s.charging_light.is_some());
+        ui.set_charging_light(s.charging_light.unwrap_or(false));
+        ui.set_has_bass_light(s.bass_light.is_some());
+        ui.set_bass_light(s.bass_light.unwrap_or(false));
+        ui.set_has_sunset(s.sunset.is_some());
+        let (on, t) = s.sunset.unwrap_or_default();
+        ui.set_sunset(timer_index(&SUNSET_MINUTES, on, t.into()) as i32);
+
+        ui.set_song(s.song.clone().unwrap_or_default().into());
+        ui.set_artist(s.artist.clone().unwrap_or_default().into());
+        ui.set_has_sleep(s.sleep.is_some());
+        let (on, t) = s.sleep.unwrap_or_default();
+        ui.set_sleep(timer_index(&SLEEP_MINUTES, on, t) as i32);
+        ui.set_sleep_left(sleep_left(s).into());
+        ui.set_has_bass(s.bass_boost.is_some());
+        ui.set_bass(s.bass_boost.unwrap_or(0).into());
+        ui.set_has_smart_eq(s.smart_eq.is_some());
+        ui.set_smart_eq(s.smart_eq.unwrap_or(false));
+
+        let st = stereo_view(s);
+        ui.set_has_stereo(st.is_some());
+        if let Some(v) = st {
+            ui.set_stereo_paired(v.paired);
+            ui.set_stereo_name(v.name.into());
+            ui.set_stereo_channel(v.channel);
+        }
+        ui.set_choosing(self.choosing);
+        update_rows(&w.partners, partners);
+
+        ui.set_has_assist(s.assist.is_some());
+        ui.set_assist_scanning(s.assist.as_ref().is_some_and(|a| a.scanning));
+        let rows = broadcast_rows(s)
+            .into_iter()
+            .map(|r| BroadcastRow { name: r.name.into(), detail: r.detail.into(), joined: r.joined, locked: r.locked })
+            .collect();
+        update_rows(&w.broadcasts, rows);
+        ui.set_assist_note(assist_note(s).into());
+
+        ui.set_has_pairing(s.pairing.is_some());
+        ui.set_pairing(s.pairing.unwrap_or(false));
+        ui.set_has_remote_power(s.remote_power.is_some());
+        ui.set_remote_power(s.remote_power.unwrap_or(false));
+        ui.set_has_power(proto == Proto::V5);
+        ui.set_powered(s.power != Some(false));
+        ui.set_has_reset(proto == Proto::V5);
         w.shown = Some(s.clone());
     }
 
@@ -448,6 +526,8 @@ impl App {
             info: Rc::new(VecModel::default()),
             effects: Rc::new(VecModel::default()),
             paired: Rc::new(VecModel::default()),
+            broadcasts: Rc::new(VecModel::default()),
+            partners: Rc::new(VecModel::default()),
             ui,
             shown: None,
             icon_scale: 0.0,
@@ -465,6 +545,14 @@ impl App {
         w.ui.set_info(ModelRc::from(w.info.clone()));
         w.ui.set_light_effects(ModelRc::from(w.effects.clone()));
         w.ui.set_paired(ModelRc::from(w.paired.clone()));
+        w.ui.set_broadcasts(ModelRc::from(w.broadcasts.clone()));
+        w.ui.set_partners(ModelRc::from(w.partners.clone()));
+        let labels = |o: &[u32]| {
+            ModelRc::new(VecModel::from(timer_labels(o).into_iter().map(SharedString::from).collect::<Vec<_>>()))
+        };
+        w.ui.set_sleep_options(labels(&SLEEP_MINUTES));
+        w.ui.set_sunset_options(labels(&SUNSET_MINUTES));
+        w.ui.set_bass_options(ModelRc::new(VecModel::from(BASS_BOOST.map(SharedString::from).to_vec())));
         let swatches: Vec<slint::Color> =
             SWATCHES.iter().map(|&[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).collect();
         w.ui.set_swatches(ModelRc::new(VecModel::from(swatches)));
@@ -623,6 +711,49 @@ fn wire(ui: &Main) {
             }
         });
     });
+    ui.on_sleep_chosen(|i| {
+        if let Some(&m) = SLEEP_MINUTES.get(i as usize) {
+            act(Action::Sleep(m * 60));
+        }
+    });
+    ui.on_bass_chosen(|i| act(Action::BassBoost(i.clamp(0, 2) as u8)));
+    ui.on_smart_eq_set(|b| act(Action::SmartEq(b)));
+    ui.on_charging_light_set(|b| act(Action::ChargingLight(b)));
+    ui.on_bass_light_set(|b| act(Action::BassLight(b)));
+    ui.on_sunset_chosen(|i| {
+        if let Some(&m) = SUNSET_MINUTES.get(i as usize) {
+            act(Action::Sunset((m * 60) as u16));
+        }
+    });
+    ui.on_stereo_channel_chosen(|i| act(Action::StereoChannel(if i == 1 { stereo::RIGHT } else { stereo::LEFT })));
+    ui.on_unpair(|| act(Action::StereoUngroup));
+    ui.on_choose(|on| {
+        with_app(|a| {
+            a.choosing = on;
+            if on {
+                a.start_scan(WINDOW_SCAN);
+            } else {
+                a.stop_scan();
+            }
+            a.sync();
+        });
+    });
+    ui.on_pair_with(|i| {
+        with_app(|a| a.pair_with(i as usize));
+    });
+    ui.on_assist_scan(|on| act(Action::BroadcastScan(on)));
+    ui.on_assist_join(|i, code| {
+        with_app(|a| {
+            if let Some(addr) = broadcasts(&a.state).get(i as usize).map(|b| b.addr) {
+                a.run(Action::BroadcastJoin(addr, code.trim().into()));
+            }
+        });
+    });
+    ui.on_assist_leave(|| act(Action::BroadcastLeave));
+    ui.on_pairing_mode(|| act(Action::PairingMode));
+    ui.on_remote_power_set(|b| act(Action::RemotePower(b)));
+    ui.on_power_set(|on| act(if on { Action::PowerOn } else { Action::PowerOff }));
+    ui.on_factory_reset(|| act(Action::FactoryReset));
     ui.on_link_set(|i| {
         with_app(|a| {
             a.link = i;
@@ -698,6 +829,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         error: String::new(),
         last,
         link: 0,
+        choosing: false,
     };
     APP.with(|a| *a.borrow_mut() = Some(app));
     with_app(|a| {

@@ -20,6 +20,14 @@ export struct PairedDevice {
     connected: bool,
 }
 
+/// A nearby Auracast broadcast the speaker can join.
+export struct BroadcastRow {
+    name: string,
+    detail: string,
+    joined: bool,
+    locked: bool,
+}
+
 export struct Band {
     label: string,
     value: float,
@@ -717,6 +725,13 @@ export component Main inherits Window {
     callback next();
     callback prev();
     callback volume-set(int);
+    in property <string> song;
+    in property <string> artist;
+    in property <bool> has-sleep;
+    in property <[string]> sleep-options;
+    in-out property <int> sleep;
+    in property <string> sleep-left;
+    callback sleep-chosen(int);
 
     // Sound
     in property <bool> has-eq;
@@ -733,6 +748,14 @@ export component Main inherits Window {
     in property <bool> has-boost;
     in-out property <bool> boost;
     callback boost-set(bool);
+    in property <bool> has-bass;
+    in property <[string]> bass-options;
+    /// 0 off, 1 deep, 2 punchy.
+    in-out property <int> bass;
+    callback bass-chosen(int);
+    in property <bool> has-smart-eq;
+    in-out property <bool> smart-eq;
+    callback smart-eq-set(bool);
 
     // Multi-speaker
     in property <bool> has-link;
@@ -741,6 +764,30 @@ export component Main inherits Window {
     in property <bool> has-quality;
     in-out property <bool> quality;
     callback quality-set(bool);
+    in property <bool> has-stereo;
+    in property <bool> stereo-paired;
+    in property <string> stereo-name;
+    /// 0 left, 1 right.
+    in-out property <int> stereo-channel;
+    callback stereo-channel-chosen(int);
+    callback unpair();
+    /// Picking the other speaker for a new pair.
+    in property <bool> choosing;
+    in property <[SpeakerRow]> partners;
+    in-out property <int> pair-channel;
+    callback choose(bool);
+    callback pair-with(int);
+
+    // Auracast broadcasts the speaker can join
+    in property <bool> has-assist;
+    in property <bool> assist-scanning;
+    in property <[BroadcastRow]> broadcasts;
+    in property <string> assist-note;
+    callback assist-scan(bool);
+    callback assist-join(int, string);
+    callback assist-leave();
+    /// Broadcast row waiting for an access code.
+    property <int> code-row: -1;
 
     in property <bool> has-light;
     in-out property <bool> light-on;
@@ -765,6 +812,16 @@ export component Main inherits Window {
     in property <[color]> swatches;
     in property <int> light-color: -1;
     callback light-color-chosen(int);
+    in property <bool> has-charging-light;
+    in-out property <bool> charging-light;
+    callback charging-light-set(bool);
+    in property <bool> has-bass-light;
+    in-out property <bool> bass-light;
+    callback bass-light-set(bool);
+    in property <bool> has-sunset;
+    in property <[string]> sunset-options;
+    in-out property <int> sunset;
+    callback sunset-chosen(int);
 
     // Speaker settings
     in property <bool> has-feedback;
@@ -775,6 +832,25 @@ export component Main inherits Window {
     in-out property <bool> power-off;
     callback standby-set(bool);
     callback power-off-set(bool);
+    in property <bool> has-pairing;
+    in property <bool> pairing;
+    callback pairing-mode();
+    in property <bool> has-remote-power;
+    in-out property <bool> remote-power;
+    callback remote-power-set(bool);
+    /// Can be turned off (and on again from standby).
+    in property <bool> has-power;
+    in property <bool> powered: true;
+    callback power-set(bool);
+    in property <bool> has-reset;
+    callback factory-reset();
+    /// Button awaiting a second click: "unpair", "off" or "reset".
+    property <string> armed;
+    Timer {
+        interval: 4s;
+        running: root.armed != "";
+        triggered => { root.armed = ""; }
+    }
 
     property <string> status: root.connecting ? "Connecting…"
         : root.connected ? "Connected"
@@ -1020,11 +1096,29 @@ export component Main inherits Window {
             }
             }
 
-            if root.connected && (root.has-player || root.source != ""): Section {
+            if root.connected && (root.has-player || root.source != "" || root.song != "" || root.has-sleep): Section {
                 title: "PLAYBACK";
+                if root.song != "": Row {
+                    divider: false;
+                    row-height: 48px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: root.song;
+                            font-weight: 600;
+                        }
+                        if root.artist != "": Text {
+                            text: root.artist;
+                            color: Theme.secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                }
                 // Only where play state is known to be reported (Flip 7 always says "playing").
                 if root.player-control: Row {
-                    divider: false;
+                    divider: root.song != "";
                     Label {
                         text: "Status";
                         horizontal-stretch: 1;
@@ -1034,7 +1128,7 @@ export component Main inherits Window {
                     }
                 }
                 if root.source != "": Row {
-                    divider: root.player-control;
+                    divider: root.player-control || root.song != "";
                     Label {
                         text: "Audio source";
                         horizontal-stretch: 1;
@@ -1044,7 +1138,7 @@ export component Main inherits Window {
                     }
                 }
                 if root.has-player: Row {
-                    divider: root.player-control || root.source != "";
+                    divider: root.player-control || root.source != "" || root.song != "";
                     Label {
                         text: "Volume";
                         min-width: 70px;
@@ -1086,9 +1180,24 @@ export component Main inherits Window {
                         }
                     }
                 }
+                if root.has-sleep: Row {
+                    divider: root.has-player || root.source != "" || root.song != "";
+                    Label {
+                        text: "Sleep timer";
+                        horizontal-stretch: 1;
+                    }
+                    if root.sleep-left != "": Value {
+                        text: root.sleep-left;
+                    }
+                    Picker {
+                        model: root.sleep-options;
+                        current-index <=> root.sleep;
+                        selected(i) => { root.sleep-chosen(i); }
+                    }
+                }
             }
 
-            if root.connected && (root.has-eq || root.has-boost): Section {
+            if root.connected && (root.has-eq || root.has-boost || root.has-bass || root.has-smart-eq): Section {
                 title: "SOUND";
                 if root.has-eq && root.presets.length > 0: Row {
                     divider: false;
@@ -1143,11 +1252,34 @@ export component Main inherits Window {
                         toggled(b) => { root.boost-set(b); }
                     }
                 }
+                if root.has-bass: Row {
+                    divider: root.has-eq || root.has-boost;
+                    Label {
+                        text: "Bass Boost";
+                        min-width: 90px;
+                    }
+                    Segmented {
+                        model: root.bass-options;
+                        current-index <=> root.bass;
+                        selected(i) => { root.bass-chosen(i); }
+                    }
+                }
+                if root.has-smart-eq: Row {
+                    divider: root.has-eq || root.has-boost || root.has-bass;
+                    Label {
+                        text: "Smart EQ";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.smart-eq;
+                        toggled(b) => { root.smart-eq-set(b); }
+                    }
+                }
             }
 
-            if root.connected && root.has-light: Section {
+            if root.connected && (root.has-light || root.has-charging-light || root.has-bass-light || root.has-sunset): Section {
                 title: "LIGHTS";
-                Row {
+                if root.has-light: Row {
                     divider: false;
                     Label {
                         text: "Light show";
@@ -1232,9 +1364,43 @@ export component Main inherits Window {
                         selected(i) => { root.light-color-chosen(i); }
                     }
                 }
+                if root.has-charging-light: Row {
+                    divider: root.has-light;
+                    Label {
+                        text: "Charging light";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.charging-light;
+                        toggled(b) => { root.charging-light-set(b); }
+                    }
+                }
+                if root.has-bass-light: Row {
+                    divider: root.has-light || root.has-charging-light;
+                    Label {
+                        text: "Bass Boost light";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.bass-light;
+                        toggled(b) => { root.bass-light-set(b); }
+                    }
+                }
+                if root.has-sunset: Row {
+                    divider: root.has-light || root.has-charging-light || root.has-bass-light;
+                    Label {
+                        text: "Sunset mode";
+                        horizontal-stretch: 1;
+                    }
+                    Picker {
+                        model: root.sunset-options;
+                        current-index <=> root.sunset;
+                        selected(i) => { root.sunset-chosen(i); }
+                    }
+                }
             }
 
-            if root.connected && (root.has-link || root.has-quality): Section {
+            if root.connected && (root.has-link || root.has-quality || root.has-stereo): Section {
                 title: "MULTI-SPEAKER";
                 if root.has-link: Row {
                     divider: false;
@@ -1253,6 +1419,174 @@ export component Main inherits Window {
                     Toggle {
                         checked <=> root.quality;
                         toggled(b) => { root.quality-set(b); }
+                    }
+                }
+                if root.has-stereo: Row {
+                    divider: root.has-link || root.has-quality;
+                    Label {
+                        text: "Stereo pair";
+                    }
+                    Value {
+                        text: root.stereo-paired ? root.stereo-name : root.choosing ? "Choose a speaker" : "Off";
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if root.stereo-paired: TextButton {
+                        text: root.armed == "unpair" ? "Confirm" : "Unpair";
+                        tint: Theme.red;
+                        clicked => {
+                            if root.armed == "unpair" {
+                                root.armed = "";
+                                root.unpair();
+                            } else {
+                                root.armed = "unpair";
+                            }
+                        }
+                    }
+                    if !root.stereo-paired: TextButton {
+                        text: root.choosing ? "Cancel" : "Pair…";
+                        clicked => { root.choose(!root.choosing); }
+                    }
+                }
+                if root.has-stereo && root.stereo-paired: Row {
+                    Label {
+                        text: "Channel";
+                        min-width: 90px;
+                    }
+                    Segmented {
+                        model: ["Left", "Right"];
+                        current-index <=> root.stereo-channel;
+                        selected(i) => { root.stereo-channel-chosen(i); }
+                    }
+                }
+                if root.choosing: Row {
+                    Label {
+                        text: "This speaker";
+                        min-width: 90px;
+                    }
+                    Segmented {
+                        model: ["Left", "Right"];
+                        current-index <=> root.pair-channel;
+                    }
+                }
+                if root.choosing: Row {
+                    Text {
+                        text: root.partners.length > 0 ? "Turn on the other speaker of the same model, then pick it:"
+                            : "Looking for another speaker of the same model…";
+                        color: Theme.secondary;
+                        font-size: 12px;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                // Empty unless choosing.
+                for p[i] in root.partners: Row {
+                    row-height: 48px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: p.name;
+                        }
+                        Text {
+                            text: p.detail;
+                            color: Theme.secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                    TextButton {
+                        text: "Pair";
+                        enabled: p.supported && !root.busy;
+                        clicked => { root.pair-with(i); }
+                    }
+                }
+            }
+
+            if root.connected && root.has-assist: Section {
+                title: "AURACAST BROADCASTS";
+                trailing: root.assist-scanning ? "Searching…" : "";
+                for b[i] in root.broadcasts: Row {
+                    divider: i > 0;
+                    row-height: 48px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: b.name;
+                        }
+                        if b.detail != "": Text {
+                            text: b.detail;
+                            color: Theme.secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                    TextButton {
+                        text: b.joined ? "Leave" : "Join";
+                        clicked => {
+                            if b.joined {
+                                root.assist-leave();
+                            } else if b.locked {
+                                root.code-row = i;
+                            } else {
+                                root.code-row = -1;
+                                root.assist-join(i, "");
+                            }
+                        }
+                    }
+                }
+                if root.code-row >= 0: Row {
+                    Label {
+                        text: "Access code";
+                    }
+                    code-input := TextInput {
+                        horizontal-stretch: 1;
+                        horizontal-alignment: right;
+                        vertical-alignment: center;
+                        single-line: true;
+                        color: Theme.text;
+                        selection-background-color: Theme.accent;
+                        selection-foreground-color: white;
+                        accessible-label: "Access code";
+                        accepted => {
+                            root.assist-join(root.code-row, self.text);
+                            root.code-row = -1;
+                        }
+                    }
+                    TextButton {
+                        text: "Join";
+                        clicked => {
+                            root.assist-join(root.code-row, code-input.text);
+                            root.code-row = -1;
+                        }
+                    }
+                }
+                if root.assist-note != "": Row {
+                    divider: root.broadcasts.length > 0;
+                    Text {
+                        text: root.assist-note;
+                        color: #ffb4ae;
+                        wrap: word-wrap;
+                        vertical-alignment: center;
+                    }
+                }
+                Row {
+                    divider: root.broadcasts.length > 0 || root.assist-note != "";
+                    Text {
+                        text: root.broadcasts.length == 0 && !root.assist-scanning ? "Let the speaker play a nearby broadcast (TV, phone)." : "";
+                        color: Theme.secondary;
+                        font-size: 12px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        wrap: word-wrap;
+                    }
+                    TextButton {
+                        text: root.assist-scanning ? "Stop" : "Search";
+                        clicked => {
+                            root.code-row = -1;
+                            root.assist-scan(!root.assist-scanning);
+                        }
                     }
                 }
             }
@@ -1332,6 +1666,65 @@ export component Main inherits Window {
                     TextButton {
                         text: "Play Sound";
                         clicked => { root.identify(); }
+                    }
+                }
+                if root.has-pairing: Row {
+                    Label {
+                        text: "Bluetooth pairing";
+                        horizontal-stretch: 1;
+                    }
+                    TextButton {
+                        text: root.pairing ? "Pairing…" : "Pair New Device";
+                        enabled: !root.pairing;
+                        clicked => { root.pairing-mode(); }
+                    }
+                }
+                if root.has-remote-power: Row {
+                    Label {
+                        text: "Turn on from this app";
+                        horizontal-stretch: 1;
+                    }
+                    Toggle {
+                        checked <=> root.remote-power;
+                        toggled(b) => { root.remote-power-set(b); }
+                    }
+                }
+                if root.has-power: Row {
+                    Label {
+                        text: root.powered ? "Power" : "Power (standby)";
+                        horizontal-stretch: 1;
+                    }
+                    TextButton {
+                        text: !root.powered ? "Turn On" : root.armed == "off" ? "Confirm" : "Turn Off";
+                        tint: root.powered ? Theme.red : Theme.accent;
+                        clicked => {
+                            if !root.powered {
+                                root.power-set(true);
+                            } else if root.armed == "off" {
+                                root.armed = "";
+                                root.power-set(false);
+                            } else {
+                                root.armed = "off";
+                            }
+                        }
+                    }
+                }
+                if root.has-reset: Row {
+                    Label {
+                        text: "Factory reset";
+                        horizontal-stretch: 1;
+                    }
+                    TextButton {
+                        text: root.armed == "reset" ? "Confirm" : "Reset";
+                        tint: Theme.red;
+                        clicked => {
+                            if root.armed == "reset" {
+                                root.armed = "";
+                                root.factory-reset();
+                            } else {
+                                root.armed = "reset";
+                            }
+                        }
                     }
                 }
             }

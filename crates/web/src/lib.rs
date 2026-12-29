@@ -12,7 +12,7 @@ use std::mem::discriminant;
 use infinite_proto as proto;
 use proto::frame::Frame;
 use proto::session::cap;
-use proto::{Action, Incoming, Match, Proto, Reply, Request, Session, feat, legacy as op, v5};
+use proto::{Action, Incoming, Match, Proto, Reply, Request, Session, feat, legacy as op, stereo, v5};
 
 mod json;
 #[path = "../../app/src/view.rs"]
@@ -70,6 +70,10 @@ pub struct Core {
     last_rx: f64,
     /// Requests in a row that got no reply.
     silent: u8,
+    /// A stereo partner's session: reads only its address.
+    partner: bool,
+    /// The partner's part of a new pair, sent a moment after the primary's.
+    pending_join: Option<proto::stereo::Join>,
 }
 
 /// Setters where only the latest value matters (slider drags).
@@ -95,6 +99,8 @@ impl Core {
             changed: true,
             last_rx: now,
             silent: 0,
+            partner: false,
+            pending_join: None,
         };
         c.out.push_back(Frame::new(op::REQ_DEV_INFO, []).encode());
         c
@@ -110,7 +116,12 @@ impl Core {
     fn ready(&mut self) {
         self.phase = Phase::Ready;
         self.changed = true;
-        self.queue.push_back(Action::Refresh);
+        if self.partner {
+            self.queue.push_back(Action::ReadMac);
+        } else {
+            // Info adds what only it reads (legacy stereo, Auracast assistant).
+            self.queue.extend([Action::Refresh, Action::ReadInfo]);
+        }
     }
 
     pub fn act(&mut self, a: Action, now: f64) {
@@ -370,6 +381,21 @@ impl Core {
                 let Some(p) = s.paired.as_ref().and_then(|l| l.get(arg as usize)) else { return };
                 Action::PairedDevice(p.mac, (code - 50) as u8)
             }
+            60 => Action::BassBoost(arg.clamp(0, 2) as u8),
+            61 => Action::SmartEq(on),
+            62 => Action::Sleep(SLEEP_MINUTES.get(arg as usize).copied().unwrap_or(0) * 60),
+            63 => Action::PairingMode,
+            64 => Action::PowerOff,
+            65 => Action::PowerOn,
+            66 => Action::RemotePower(on),
+            67 => Action::FactoryReset,
+            68 => Action::ChargingLight(on),
+            69 => Action::BassLight(on),
+            70 => Action::Sunset((SUNSET_MINUTES.get(arg as usize).copied().unwrap_or(0) * 60) as u16),
+            71 => Action::StereoChannel(if arg == 1 { stereo::RIGHT } else { stereo::LEFT }),
+            72 => Action::StereoUngroup,
+            73 => Action::BroadcastScan(on),
+            74 => Action::BroadcastLeave,
             _ => return,
         };
         self.act(a, now);
@@ -486,20 +512,79 @@ impl Core {
             j.raw(&o.close());
         }
         j.close_in(']');
+
+        // Each -1 / null = not reported, so hidden.
+        j.str("song", s.song.as_deref().unwrap_or(""));
+        j.str("artist", s.artist.as_deref().unwrap_or(""));
+        let (on, t) = s.sleep.unwrap_or_default();
+        j.int("sleep", s.sleep.map_or(-1, |_| timer_index(&SLEEP_MINUTES, on, t) as i64));
+        j.str("sleepLeft", &sleep_left(s));
+        j.strs("sleepOptions", timer_labels(&SLEEP_MINUTES).iter());
+        j.int("bass", s.bass_boost.map_or(-1, i64::from));
+        j.strs("bassOptions", BASS_BOOST.iter());
+        j.opt_bool("smartEq", s.smart_eq);
+        j.opt_bool("chargingLight", s.charging_light);
+        j.opt_bool("bassLight", s.bass_light);
+        let (on, t) = s.sunset.unwrap_or_default();
+        j.int("sunset", s.sunset.map_or(-1, |_| timer_index(&SUNSET_MINUTES, on, t.into()) as i64));
+        j.strs("sunsetOptions", timer_labels(&SUNSET_MINUTES).iter());
+        j.opt_bool("pairing", s.pairing);
+        j.opt_bool("remotePower", s.remote_power);
+        let v5 = self.s.proto == Proto::V5;
+        j.bool("hasPower", v5);
+        j.bool("powered", s.power != Some(false));
+        j.bool("hasReset", v5);
+        match stereo_view(s) {
+            None => j.null("stereo"),
+            Some(v) => {
+                let mut o = Json::obj();
+                o.bool("paired", v.paired);
+                o.str("name", &v.name);
+                o.int("channel", v.channel.into());
+                j.key("stereo");
+                j.raw(&o.close());
+            }
+        }
+        match &s.assist {
+            None => j.null("assist"),
+            Some(a) => {
+                let mut o = Json::obj();
+                o.bool("scanning", a.scanning);
+                o.str("note", assist_note(s));
+                o.key("rows");
+                o.open('[');
+                for r in broadcast_rows(s) {
+                    let mut b = Json::obj();
+                    b.str("name", &r.name);
+                    b.str("detail", r.detail);
+                    b.bool("joined", r.joined);
+                    b.bool("locked", r.locked);
+                    o.raw(&b.close());
+                }
+                o.close_in(']');
+                j.key("assist");
+                j.raw(&o.close());
+            }
+        }
         j.close()
     }
 }
 
-// ---- WebAssembly exports: one core per page, a shared byte buffer for transfers.
-// Unmangled on wasm only: names like `rename` would clash with libc on a host build.
+// ---- WebAssembly exports: slot 0 is the speaker shown, slot 1 a stereo partner while pairing;
+// a shared byte buffer for transfers. Unmangled on wasm only: names like `rename` would clash
+// with libc on a host build.
 
 thread_local! {
-    static CORE: RefCell<Option<Core>> = const { RefCell::new(None) };
+    static CORES: RefCell<[Option<Core>; 2]> = const { RefCell::new([None, None]) };
     static BUF: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
 }
 
+fn with_slot<R>(slot: u32, f: impl FnOnce(&mut Core) -> R) -> Option<R> {
+    CORES.with_borrow_mut(|c| c.get_mut(slot as usize).and_then(Option::as_mut).map(f))
+}
+
 fn with<R>(f: impl FnOnce(&mut Core) -> R) -> Option<R> {
-    CORE.with_borrow_mut(|c| c.as_mut().map(f))
+    with_slot(0, f)
 }
 
 /// Puts bytes in the shared buffer; returns their length.
@@ -509,6 +594,10 @@ fn put(b: &[u8]) -> i32 {
         v.extend_from_slice(b);
     });
     b.len() as i32
+}
+
+fn buf_str(n: usize) -> String {
+    BUF.with_borrow(|v| String::from_utf8_lossy(&v[..n.min(v.len())]).trim().to_owned())
 }
 
 /// The shared buffer, at least `n` bytes; the page writes input here.
@@ -523,26 +612,35 @@ pub extern "C" fn buf(n: usize) -> *mut u8 {
 }
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn start(max_write: i32, now: f64) {
-    let c = Core::new(max_write.clamp(20, 509) as usize, now);
-    CORE.with_borrow_mut(|x| *x = Some(c));
+pub extern "C" fn start(slot: u32, max_write: i32, now: f64) {
+    let mut c = Core::new(max_write.clamp(20, 509) as usize, now);
+    c.partner = slot == 1;
+    CORES.with_borrow_mut(|x| {
+        if let Some(s) = x.get_mut(slot as usize) {
+            *s = Some(c);
+        }
+    });
 }
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn stop() {
-    CORE.with_borrow_mut(|x| *x = None);
+pub extern "C" fn stop(slot: u32) {
+    CORES.with_borrow_mut(|x| {
+        if let Some(s) = x.get_mut(slot as usize) {
+            *s = None;
+        }
+    });
 }
 
 /// Feeds `n` notification bytes from the shared buffer.
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn feed(n: usize, now: f64) {
+pub extern "C" fn feed(slot: u32, n: usize, now: f64) {
     let data = BUF.with_borrow(|v| v[..n.min(v.len())].to_vec());
-    with(|c| c.feed(&data, now));
+    with_slot(slot, |c| c.feed(&data, now));
 }
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn tick(now: f64) {
-    with(|c| c.tick(now));
+pub extern "C" fn tick(slot: u32, now: f64) {
+    with_slot(slot, |c| c.tick(now));
 }
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
@@ -562,27 +660,79 @@ pub extern "C" fn eq_custom(n: usize, now: f64) {
 /// Rename to `n` UTF-8 bytes from the shared buffer.
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
 pub extern "C" fn rename(n: usize, now: f64) {
-    let name = BUF.with_borrow(|v| String::from_utf8_lossy(&v[..n.min(v.len())]).trim().to_owned());
+    let name = buf_str(n);
     if !name.is_empty() {
         with(|c| c.act(Action::Rename(name), now));
     }
 }
 
+/// Join broadcast row `i` with an access code of `n` bytes from the shared buffer.
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn join(i: u32, n: usize, now: f64) {
+    let code = buf_str(n);
+    with(|c| {
+        if let Some(addr) = broadcasts(&c.s.state).get(i as usize).map(|b| b.addr) {
+            c.act(Action::BroadcastJoin(addr, code), now);
+        }
+    });
+}
+
+/// Stereo partner (slot 1): 1 when its address is known, -1 when it failed, else 0.
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn partner_ready() -> i32 {
+    with_slot(1, |c| match c.phase {
+        Phase::Failed | Phase::Lost => -1,
+        _ if c.idle() && c.s.state.mac.is_some() => 1,
+        _ => 0,
+    })
+    .unwrap_or(-1)
+}
+
+/// Makes the stereo pair: slot 0 primary on `channel` (0 left, 1 right), slot 1 secondary.
+/// The page sends slot 1's part (`pair_second`) ~1 s later, as JBL ONE does.
+/// 0 ok, -1 no partner, -2 an address unknown, -3 different protocols.
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn pair(channel: u32, seed: f64, now: f64) -> i32 {
+    CORES.with_borrow_mut(|cs| {
+        let [Some(a), Some(b)] = cs else { return -1 };
+        let (Some(ma), Some(mb)) = (a.s.state.mac, b.s.state.mac) else { return -2 };
+        if a.s.proto != b.s.proto {
+            return -3;
+        }
+        let ch = if channel == 1 { stereo::RIGHT } else { stereo::LEFT };
+        let name = stereo::pair_name(a.s.model);
+        let (pa, pb) = stereo::joins(ch, stereo::group_id(seed.to_bits()), &name, ma, mb);
+        a.act(Action::StereoGroup(pa), now);
+        b.pending_join = Some(pb);
+        0
+    })
+}
+
+/// Sends the partner's part of [`pair`].
+#[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
+pub extern "C" fn pair_second(now: f64) {
+    with_slot(1, |c| {
+        if let Some(j) = c.pending_join.take() {
+            c.act(Action::StereoGroup(j), now);
+        }
+    });
+}
+
 /// Next write into the shared buffer: its length, or -1.
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn take_write() -> i32 {
-    with(Core::take_write).flatten().map_or(-1, |w| put(&w))
+pub extern "C" fn take_write(slot: u32) -> i32 {
+    with_slot(slot, Core::take_write).flatten().map_or(-1, |w| put(&w))
 }
 
 /// Milliseconds (page clock) when `tick` next has work, or -1.
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn deadline() -> f64 {
-    with(|c| c.deadline()).flatten().unwrap_or(-1.0)
+pub extern "C" fn deadline(slot: u32) -> f64 {
+    with_slot(slot, |c| c.deadline()).flatten().unwrap_or(-1.0)
 }
 
 #[cfg_attr(target_arch = "wasm32", unsafe(no_mangle))]
-pub extern "C" fn idle() -> i32 {
-    with(|c| c.idle()).unwrap_or(false).into()
+pub extern "C" fn idle(slot: u32) -> i32 {
+    with_slot(slot, |c| c.idle()).unwrap_or(false).into()
 }
 
 /// The view JSON into the shared buffer if it changed: its length, or -1.
@@ -703,6 +853,96 @@ mod tests {
         c.act(Action::Volume(3), 4000.0);
         c.act(Action::Volume(9), 4000.0);
         assert_eq!(c.queue.iter().filter(|a| matches!(a, Action::Volume(_))).count(), 1);
+    }
+
+    fn v5_ready(pid: [u8; 2], mac: [u8; 6]) -> Core {
+        let mut c = Core::new(180, 0.0);
+        drain(&mut c);
+        c.tick(2500.0);
+        drain(&mut c);
+        let mut body = vec![0, 0];
+        body.extend(v5::set(&[(v5::feat::PRODUCT_ID, &pid), (v5::feat::MAC, &mac)]));
+        c.feed(&v5::packets(v5::DIRECT, v5::GET, &body, 500)[0], 2600.0);
+        assert_eq!(c.phase, Phase::Ready);
+        c
+    }
+
+    fn v5_notify(c: &mut Core, items: &[(u16, &[u8])], now: f64) {
+        let mut body = vec![0, 0];
+        body.extend(v5::set(items));
+        c.feed(&v5::packets(v5::DIRECT, v5::NOTIFY, &body, 500)[0], now);
+    }
+
+    #[test]
+    fn v5_extras_view_and_commands() {
+        let mut c = v5_ready([0x21, 0x69], [1, 2, 3, 4, 5, 6]);
+        let f = v5::feat::BASS_BOOST;
+        v5_notify(
+            &mut c,
+            &[
+                (f, &[0x82]),
+                (v5::feat::SMART_EQ, &[0x80]),
+                (v5::feat::SONG, b"Song"),
+                (v5::feat::ARTIST, b"Band"),
+                (v5::feat::CHARGING_LIGHT, &[1]),
+                (v5::feat::ASSIST_INFO, &[0]),
+                (v5::feat::PARTY_GROUP_TYPE, &[0]),
+            ],
+            2700.0,
+        );
+        let v = c.view();
+        for k in [
+            r#""bass":2"#,
+            r#""smartEq":true"#,
+            r#""song":"Song","artist":"Band""#,
+            r#""chargingLight":true"#,
+            r#""hasPower":true"#,
+            r#""stereo":{"paired":false"#,
+            r#""assist":{"scanning":false"#,
+        ] {
+            assert!(v.contains(k), "{k} in {v}");
+        }
+        assert!(v.contains(r#""sleep":-1"#), "{v}");
+        // Bass Boost Deep: one SET once the refresh is through.
+        let mut t = 2700.0;
+        while !c.idle() && t < 60_000.0 {
+            t += 100.0;
+            c.tick(t);
+            let mut body = vec![0, 0];
+            body.extend(v5::set(&[(v5::feat::MAC, &[1, 2, 3, 4, 5, 6])]));
+            c.feed(&v5::packets(v5::DIRECT, v5::GET, &body, 500)[0], t);
+        }
+        drain(&mut c);
+        c.command(60, 1, t);
+        let w = drain(&mut c);
+        assert!(w.iter().any(|w| w.ends_with(&v5::set(&[(f, &[0x81])]))), "{w:02x?}");
+    }
+
+    #[test]
+    fn pair_two_slots() {
+        CORES.with_borrow_mut(|cs| {
+            cs[0] = Some(v5_ready([0x21, 0x69], [1, 2, 3, 4, 5, 6]));
+            let mut b = v5_ready([0x21, 0x69], [9, 8, 7, 6, 5, 4]);
+            b.partner = true;
+            cs[1] = Some(b);
+        });
+        assert_eq!(pair(1, 7.0, 3000.0), 0);
+        // Queued behind each speaker's refresh: primary on the right, the partner left.
+        let queued = |i: usize| {
+            CORES.with_borrow(|cs| {
+                cs[i].as_ref().unwrap().queue.iter().find_map(|a| match a {
+                    Action::StereoGroup(j) => Some((j.primary, j.channel, j.partner)),
+                    _ => None,
+                })
+            })
+        };
+        assert_eq!(queued(0), Some((true, stereo::RIGHT, [9, 8, 7, 6, 5, 4])));
+        assert_eq!(queued(1), None);
+        pair_second(4000.0);
+        assert_eq!(queued(1), Some((false, stereo::LEFT, [1, 2, 3, 4, 5, 6])));
+        stop(1);
+        assert_eq!(partner_ready(), -1);
+        stop(0);
     }
 
     #[test]

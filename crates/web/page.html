@@ -120,6 +120,9 @@ section > h2 { margin: 0 0 6px; padding: 0 var(--inset); font-size: 11px; font-w
 .nameinput:focus { color: var(--text); }
 .count { font-size: 11px; color: var(--secondary); }
 .count.over { color: var(--red); }
+.hint { flex: 1; color: var(--secondary); font-size: 12px; }
+.hint.warn { color: #ffb4ae; }
+.strong { font-weight: 600; }
 .foot { text-align: center; color: var(--secondary); font-size: 11px; }
 .foot a { color: var(--secondary); }
 </style>
@@ -142,15 +145,19 @@ const PLAYER_POLL = 3000, SLOW_POLL = 60000;
 const C = { refresh: 0, battery: 1, player: 2, usage: 3, info: 4, identify: 5, feedback: 10, boost: 11, quality: 12,
   standby: 13, powerOff: 14, link: 15, volume: 20, playPause: 21, next: 22, prev: 23, preset: 30, lightOn: 40,
   lightEffect: 41, lightBrightness: 42, lightTemp: 43, lightPreset: 44, lightCycle: 45, lightColor: 46,
-  pairedDisconnect: 50, pairedConnect: 51, pairedForget: 52 };
+  pairedDisconnect: 50, pairedConnect: 51, pairedForget: 52, bass: 60, smartEq: 61, sleep: 62, pairingMode: 63,
+  turnOff: 64, turnOn: 65, remotePower: 66, reset: 67, chargingLight: 68, bassLight: 69, sunset: 70, channel: 71,
+  unpair: 72, assistScan: 73, assistLeave: 74 };
 
-let x;              // wasm exports
-let conn = null;    // { device, write(bytes) }
+let x;              // wasm exports; core slot 0 = the speaker shown, 1 = a stereo partner while pairing
+let conn = null;    // { device, write(bytes), close(), writing }
+let mate = null;    // the stereo partner's link, as conn
+let pairing = null; // stereo pair chooser: { ch: 0 left / 1 right, busy, note }
+let codeRow = -1;   // broadcast row asking for an access code
 let view = null;    // last view from the core
 let error = "";
 let link = 0;       // PartyBoost/Auracast choice; the speaker doesn't report it
 let timer = 0;
-let writing = false;
 let devName = "";   // shown while connecting
 
 // ---- core glue ----
@@ -160,23 +167,33 @@ function got(n) { const p = x.buf(0); return mem().slice(p, p + n); }
 const now = () => performance.now();
 
 function after() {
-  flush();
+  flush(0);
   clearTimeout(timer);
-  const d = x.deadline();
-  if (d >= 0) timer = setTimeout(() => { if (conn) { x.tick(now()); after(); } }, Math.max(0, d - now()));
+  const d = x.deadline(0);
+  if (d >= 0) timer = setTimeout(() => { if (conn) { x.tick(0, now()); after(); } }, Math.max(0, d - now()));
   const n = x.view();
   if (n >= 0) { view = JSON.parse(new TextDecoder().decode(got(n))); render(); }
 }
 
-async function flush() {
-  if (writing || !conn) return;
-  writing = true;
+/** The stereo partner's core: no view, only its writes and timers. */
+function mateAfter() {
+  if (!mate) return;
+  flush(1);
+  clearTimeout(mate.timer);
+  const d = x.deadline(1);
+  if (d >= 0) mate.timer = setTimeout(() => { if (mate) { x.tick(1, now()); mateAfter(); } }, Math.max(0, d - now()));
+}
+
+async function flush(slot) {
+  const c = slot ? mate : conn;
+  if (!c || c.writing) return;
+  c.writing = true;
   try {
-    for (let n; conn && (n = x.take_write()) >= 0;) await conn.write(got(n));
+    for (let n; c === (slot ? mate : conn) && (n = x.take_write(slot)) >= 0;) await c.write(got(n));
   } catch (e) {
-    fail("Write failed: " + e.message);
+    if (slot) dropMate(); else fail("Write failed: " + e.message);
   } finally {
-    writing = false;
+    c.writing = false;
   }
 }
 
@@ -189,15 +206,22 @@ function cmd(code, arg = 0) {
 function onData(bytes) {
   if (!conn) return;
   put(bytes);
-  x.feed(bytes.length, now());
+  x.feed(0, bytes.length, now());
   after();
+}
+
+function onMateData(bytes) {
+  if (!mate) return;
+  put(bytes);
+  x.feed(1, bytes.length, now());
+  mateAfter();
 }
 
 function begin(c) {
   conn = c;
   error = "";
   view = null;
-  x.start(MAX_WRITE, now());
+  x.start(0, MAX_WRITE, now());
   after();
 }
 
@@ -206,7 +230,10 @@ function end(msg) {
   const c = conn;
   conn = null;
   clearTimeout(timer);
-  x.stop();
+  x.stop(0);
+  dropMate();
+  pairing = null;
+  codeRow = -1;
   view = null;
   devName = "";
   error = msg || "";
@@ -215,15 +242,40 @@ function end(msg) {
 }
 const fail = msg => end(msg);
 
+function dropMate() {
+  if (!mate) return;
+  const m = mate;
+  mate = null;
+  clearTimeout(m.timer);
+  x.stop(1);
+  try { m.close && m.close(); } catch (_) {}
+}
+
 // ---- Web Bluetooth ----
+const pickSpeaker = () => navigator.bluetooth.requestDevice({
+  filters: [{ manufacturerData: [{ companyIdentifier: 0x0057 }] }, { services: [0xfddf] }, { namePrefix: "JBL" }],
+  optionalServices: [SERVICE] });
+
+/** Opens the JBL control service; received bytes go to `onBytes`. */
+async function open(device, onBytes) {
+  const server = await device.gatt.connect();
+  const svc = await server.getPrimaryService(SERVICE);
+  const rx = await svc.getCharacteristic(NOTIFY);
+  const tx = await svc.getCharacteristic(WRITE);
+  rx.addEventListener("characteristicvaluechanged", e => {
+    const v = e.target.value;
+    onBytes(new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice());
+  });
+  await rx.startNotifications();
+  return { device, write: b => tx.writeValueWithResponse(b), close: () => device.gatt.disconnect() };
+}
+
 async function connect() {
   error = "";
   if (!navigator.bluetooth) return render();
   let device;
   try {
-    device = await navigator.bluetooth.requestDevice({
-      filters: [{ manufacturerData: [{ companyIdentifier: 0x0057 }] }, { services: [0xfddf] }, { namePrefix: "JBL" }],
-      optionalServices: [SERVICE] });
+    device = await pickSpeaker();
   } catch (e) {
     if (e.name !== "NotFoundError") { error = e.message; render(); }
     return;
@@ -231,17 +283,9 @@ async function connect() {
   devName = device.name || "Speaker";
   render();
   try {
-    const server = await device.gatt.connect();
-    const svc = await server.getPrimaryService(SERVICE);
-    const rx = await svc.getCharacteristic(NOTIFY);
-    const tx = await svc.getCharacteristic(WRITE);
-    rx.addEventListener("characteristicvaluechanged", e => {
-      const v = e.target.value;
-      onData(new Uint8Array(v.buffer, v.byteOffset, v.byteLength).slice());
-    });
-    await rx.startNotifications();
-    device.addEventListener("gattserverdisconnected", () => end(conn ? "The speaker disconnected." : ""));
-    begin({ device, write: b => tx.writeValueWithResponse(b), close: () => device.gatt.disconnect() });
+    const c = await open(device, onData);
+    device.addEventListener("gattserverdisconnected", () => { if (conn === c) end("The speaker disconnected."); });
+    begin(c);
   } catch (e) {
     devName = "";
     try { device.gatt.disconnect(); } catch (_) {}
@@ -251,12 +295,77 @@ async function connect() {
 }
 function disconnect() { end(""); }
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+/** Waits for `f()` while connected: false on timeout. */
+async function until(f, ms) {
+  for (const t = now() + ms; !f(); await sleep(100)) if (!conn || now() > t) return false;
+  return true;
+}
+
+/** Stereo pair: this speaker leads on the chosen channel, the other joins ~1 s later (as JBL ONE). */
+async function pairWith() {
+  const p = pairing;
+  if (!p || p.busy || !conn) return;
+  const demo = !conn.device;
+  let device = null;
+  if (!demo) {
+    try {
+      device = await pickSpeaker();
+    } catch (e) {
+      if (e.name !== "NotFoundError") { p.note = e.message; render(); }
+      return;
+    }
+    if (device.id === conn.device.id) { p.note = "Choose the other speaker."; return render(); }
+  }
+  p.busy = true;
+  p.note = "Connecting to " + (device ? device.name || "the speaker" : "Demo speaker 2") + "…";
+  render();
+  try {
+    if (demo) mate = demoSpeaker(onMateData, 2);
+    else {
+      const m = await open(device, onMateData);
+      device.addEventListener("gattserverdisconnected", () => { if (mate === m) dropMate(); });
+      mate = m;
+    }
+    x.start(1, MAX_WRITE, now());
+    mateAfter();
+    await until(() => x.partner_ready() !== 0, 15000);
+    if (x.partner_ready() !== 1) throw new Error("the other speaker didn't answer.");
+    p.note = "Pairing…";
+    render();
+    const r = x.pair(p.ch, Math.random() * 2 ** 52, now());
+    if (r) throw new Error(r === -3 ? "the speakers aren't the same kind." : "a speaker's address is unknown.");
+    after();
+    await sleep(1000);
+    x.pair_second(now());
+    mateAfter();
+    await until(() => !mate || x.idle(1), 5000);
+    await sleep(2000);
+    if (pairing === p) pairing = null;
+  } catch (e) {
+    p.busy = false;
+    p.note = "Couldn't pair: " + e.message;
+  }
+  dropMate();
+  if (conn) { cmd(C.info); render(); }
+}
+
+function joinBroadcast(i, code) {
+  if (!conn || !view || view.phase !== "ready") return;
+  const b = new TextEncoder().encode(code.trim());
+  put(b);
+  x.join(i, b.length, now());
+  codeRow = -1;
+  after();
+  render();
+}
+
 // Browsers can be slow to fire gattserverdisconnected (speaker powered off); the core also
 // ends the session after a run of unanswered requests.
 setInterval(() => { if (conn && conn.device && !conn.device.gatt.connected) end("The speaker disconnected."); }, 2000);
 
 // ---- polls (only while the page is visible, except battery) ----
-setInterval(() => { if (!document.hidden && x && x.idle()) cmd(C.player); }, PLAYER_POLL);
+setInterval(() => { if (!document.hidden && x && x.idle(0)) cmd(C.player); }, PLAYER_POLL);
 setInterval(() => { cmd(C.battery); if (!document.hidden) cmd(C.usage); }, SLOW_POLL);
 document.addEventListener("visibilitychange", () => { if (!document.hidden) cmd(C.info); });
 
@@ -294,6 +403,23 @@ const ICON = {
 };
 const row = (...kids) => h("div", { class: "row" }, ...kids);
 const label = t => h("span", { class: "label", text: t });
+const fixed = (t, w = 90) => h("span", { class: "fixed", style: `min-width:${w}px`, text: t });
+
+/** A risky action: the first click arms it ("Confirm" for 4 s), the second acts. */
+let armed = null, disarm = 0;
+function confirmBtn(text, act, cls = "textbtn red") {
+  const b = h("button", { class: cls, text });
+  b.reset = () => { b.textContent = text; if (armed === b) armed = null; };
+  b.onclick = () => {
+    clearTimeout(disarm);
+    if (armed === b) { b.reset(); return act(); }
+    if (armed) armed.reset();
+    armed = b;
+    b.textContent = "Confirm";
+    disarm = setTimeout(b.reset, 4000);
+  };
+  return b;
+}
 
 function toggle(checked, on) {
   const b = h("button", { class: "toggle", role: "switch", "aria-checked": String(!!checked) });
@@ -412,11 +538,17 @@ function headPart(v) {
 }
 
 function playbackPart(v) {
-  if (!v.hasPlayer && !v.source) return null;
-  const key = [v.control, v.hasPlayer, !!v.source].join();
+  const timer = v.sleep >= 0;
+  if (!v.hasPlayer && !v.source && !v.song && !timer) return null;
+  const key = [v.control, v.hasPlayer, !!v.source, !!v.song, timer].join();
   return part("playback", key, () => {
-    let status, source, vol, volText, play;
+    let status, source, vol, volText, play, song, artist, sleepPick, left;
     const rows = [];
+    if (v.song) {
+      song = h("span", { class: "strong" });
+      artist = h("span", { class: "detail" });
+      rows.push(h("div", { class: "row tall" }, h("div", { class: "stack" }, song, artist)));
+    }
     if (v.control) rows.push(row(label("Status"), status = h("span", { class: "value" })));
     if (v.source) rows.push(row(label("Audio source"), source = h("span", { class: "value" })));
     if (v.hasPlayer) {
@@ -432,8 +564,15 @@ function playbackPart(v) {
         play,
         h("button", { class: "iconbtn", "aria-label": "Next", onclick: () => cmd(C.next) }, svg(18, ICON.next)))));
     }
+    if (timer) {
+      left = h("span", { class: "value" });
+      sleepPick = picker(v.sleepOptions, v.sleep, i => cmd(C.sleep, i));
+      rows.push(row(label("Sleep timer"), left, sleepPick));
+    }
     const el = section("PLAYBACK", rows);
     el.upd = v => {
+      if (song) { song.textContent = v.song; artist.textContent = v.artist; artist.hidden = !v.artist; }
+      if (sleepPick) { sleepPick.set(v.sleep); left.textContent = v.sleepLeft; }
       if (status) status.textContent = v.playing ? "Playing" : "Paused";
       if (source) source.textContent = v.source;
       if (vol) { vol.update(v.volume); volText.textContent = Math.round(v.volume / 32 * 100) + "%"; }
@@ -444,12 +583,13 @@ function playbackPart(v) {
 }
 
 function soundPart(v) {
-  if (!v.hasEq && v.boost == null) return null;
+  if (!v.hasEq && v.boost == null && v.bass < 0 && v.smartEq == null) return null;
   const custom = v.hasEq && v.eqCustom;
-  const key = JSON.stringify([v.hasEq, custom, v.presets, v.bands.map(b => [b.label, b.min, b.max, b.step]), v.eqMin, v.eqMax, v.boost != null]);
+  const key = JSON.stringify([v.hasEq, custom, v.presets, v.bands.map(b => [b.label, b.min, b.max, b.step]), v.eqMin, v.eqMax,
+    v.boost != null, v.bass >= 0, v.smartEq != null]);
   return part("sound", key, () => {
     const rows = [];
-    let pick, sliders = [], boost;
+    let pick, sliders = [], boost, bass, smart;
     if (v.hasEq && v.presets.length) {
       pick = picker(v.presets, v.preset, i => cmd(C.preset, i));
       rows.push(row(label("Equalizer"), pick));
@@ -478,11 +618,18 @@ function soundPart(v) {
       boost = toggle(v.boost, b => cmd(C.boost, b));
       rows.push(row(label("Playtime Boost"), boost));
     }
+    if (v.bass >= 0) {
+      bass = segmented(v.bassOptions, v.bass, i => cmd(C.bass, i));
+      rows.push(row(fixed("Bass Boost"), bass));
+    }
+    if (v.smartEq != null) rows.push(row(label("Smart EQ"), smart = toggle(v.smartEq, b => cmd(C.smartEq, b))));
     const el = section("SOUND", rows);
     el.upd = v => {
       if (pick) pick.set(v.preset);
       sliders.forEach((s, i) => { s.update(v.bands[i].value); });
       if (boost) boost.set(v.boost);
+      if (bass) bass.set(v.bass);
+      if (smart) smart.set(v.smartEq);
     };
     return el;
   }, el => el.upd(v));
@@ -490,34 +637,37 @@ function soundPart(v) {
 
 function lightsPart(v) {
   const l = v.light;
-  if (!l) return null;
-  const key = JSON.stringify([l.on, l.effects, l.hasBrightness, l.hasTemp, l.hasPreset, l.hasColor, v.swatches]);
+  const extras = [v.chargingLight != null, v.bassLight != null, v.sunset >= 0];
+  if (!l && !extras.includes(true)) return null;
+  const key = JSON.stringify([l && [l.on, l.effects, l.hasBrightness, l.hasTemp, l.hasPreset, l.hasColor], v.swatches, extras]);
   return part("lights", key, () => {
     const rows = [];
-    const on = toggle(l.on, b => cmd(C.lightOn, b));
-    rows.push(row(label("Light show"), on));
-    let fx, br, brText, tp, tpText, pal, cyc, sw;
-    if (l.on && l.effects.length) {
+    let on, fx, br, brText, tp, tpText, pal, cyc, sw, charge, bassLight, sunset;
+    if (l) {
+      on = toggle(l.on, b => cmd(C.lightOn, b));
+      rows.push(row(label("Light show"), on));
+    }
+    if (l && l.on && l.effects.length) {
       fx = picker(l.effects, l.effect, i => cmd(C.lightEffect, i));
       rows.push(row(label("Effect"), fx));
     }
-    if (l.on && l.hasBrightness) {
+    if (l && l.on && l.hasBrightness) {
       brText = h("span", { class: "value fixed", style: "min-width:40px" });
       br = slider({ min: 0, max: 100, step: 1, value: l.brightness, label: "Brightness",
         onInput: n => brText.textContent = Math.round(n) + "%", onRelease: n => cmd(C.lightBrightness, n) });
-      rows.push(row(h("span", { class: "fixed", style: "min-width:90px", text: "Brightness" }), br, brText));
+      rows.push(row(fixed("Brightness"), br, brText));
     }
-    if (l.on && l.hasTemp) {
+    if (l && l.on && l.hasTemp) {
       tpText = h("span", { class: "value fixed", style: "min-width:40px" });
       tp = slider({ min: 0, max: 100, step: 1, value: l.temp, label: "Temperature",
         onInput: n => tpText.textContent = Math.round(n), onRelease: n => cmd(C.lightTemp, n) });
-      rows.push(row(h("span", { class: "fixed", style: "min-width:90px", text: "Temperature" }), tp, tpText));
+      rows.push(row(fixed("Temperature"), tp, tpText));
     }
-    if (l.on && l.hasPreset) {
+    if (l && l.on && l.hasPreset) {
       pal = segmented(["1", "2", "3", "4"], l.preset, i => cmd(C.lightPreset, i));
-      rows.push(row(h("span", { class: "fixed", style: "min-width:90px", text: "Palette" }), pal));
+      rows.push(row(fixed("Palette"), pal));
     }
-    if (l.on && l.hasColor) {
+    if (l && l.on && l.hasColor) {
       cyc = toggle(l.cycle, b => cmd(C.lightCycle, b));
       rows.push(row(label("Colour cycle"), cyc));
       const bs = v.swatches.map((c, i) => h("button", { style: "background:" + c, "aria-label": "Colour " + (i + 1),
@@ -526,26 +676,34 @@ function lightsPart(v) {
       sw.set = (i, off) => { bs.forEach((b, j) => b.setAttribute("aria-pressed", String(j === i))); sw.classList.toggle("dim", off); };
       rows.push(row(sw));
     }
+    if (extras[0]) rows.push(row(label("Charging light"), charge = toggle(v.chargingLight, b => cmd(C.chargingLight, b))));
+    if (extras[1]) rows.push(row(label("Bass Boost light"), bassLight = toggle(v.bassLight, b => cmd(C.bassLight, b))));
+    if (extras[2]) rows.push(row(label("Sunset mode"), sunset = picker(v.sunsetOptions, v.sunset, i => cmd(C.sunset, i))));
     const el = section("LIGHTS", rows);
     el.upd = v => {
       const l = v.light;
-      on.set(l.on);
+      if (on) on.set(l.on);
       if (fx) fx.set(l.effect);
       if (br) { br.update(l.brightness); brText.textContent = l.brightness + "%"; }
       if (tp) { tp.update(l.temp); tpText.textContent = l.temp; }
       if (pal) pal.set(l.preset);
       if (cyc) cyc.set(l.cycle);
       if (sw) sw.set(l.cycle ? -1 : l.color, l.colorOff);
+      if (charge) charge.set(v.chargingLight);
+      if (bassLight) bassLight.set(v.bassLight);
+      if (sunset) sunset.set(v.sunset);
     };
     return el;
   }, el => el.upd(v));
 }
 
 function multiPart(v) {
-  if (!v.hasLink && !v.hasQuality) return null;
-  return part("multi", [v.hasLink, v.hasQuality].join(), () => {
+  const st = v.stereo;
+  if (!v.hasLink && !v.hasQuality && !st) return null;
+  const choosing = !!(st && !st.paired && pairing);
+  return part("multi", JSON.stringify([v.hasLink, v.hasQuality, !!st, st && st.paired, choosing]), () => {
     const rows = [];
-    let seg, q;
+    let seg, q, pairText, chan, mine, hint, choose, cancel;
     if (v.hasLink) {
       seg = segmented(["Off", "PartyBoost", "Auracast"], link, i => { link = i; cmd(C.link, i); });
       rows.push(row(seg));
@@ -554,14 +712,83 @@ function multiPart(v) {
       q = toggle(v.quality, b => cmd(C.quality, b));
       rows.push(row(label("High-quality Auracast"), q));
     }
+    if (st) {
+      pairText = h("span", { class: "value" });
+      const btn = st.paired ? confirmBtn("Unpair", () => cmd(C.unpair))
+        : cancel = h("button", { class: "textbtn", text: choosing ? "Cancel" : "Pair…", onclick: () => {
+          if (pairing && pairing.busy) return;
+          pairing = pairing ? null : { ch: 0, busy: false, note: "" };
+          render();
+        } });
+      rows.push(row(label("Stereo pair"), pairText, btn));
+      if (st.paired) {
+        chan = segmented(["Left", "Right"], st.channel, i => cmd(C.channel, i));
+        rows.push(row(fixed("Channel"), chan));
+      }
+      if (choosing) {
+        mine = segmented(["Left", "Right"], pairing.ch, i => { if (pairing) pairing.ch = i; });
+        rows.push(row(fixed("This speaker"), mine));
+        hint = h("span", { class: "hint" });
+        choose = h("button", { class: "textbtn", text: "Choose…", onclick: pairWith });
+        rows.push(row(hint, choose));
+      }
+    }
     const el = section("MULTI-SPEAKER", rows);
-    el.upd = v => { if (seg) seg.set(link); if (q) q.set(v.quality); };
+    el.upd = v => {
+      if (seg) seg.set(link);
+      if (q) q.set(v.quality);
+      if (pairText) pairText.textContent = v.stereo.paired ? v.stereo.name : choosing ? "Choose a speaker" : "Off";
+      if (chan) chan.set(v.stereo.channel);
+      if (hint && pairing) {
+        hint.textContent = pairing.note || "Turn on another speaker of the same model, then choose it.";
+        hint.classList.toggle("warn", pairing.note.startsWith("Couldn't"));
+        choose.disabled = cancel.disabled = pairing.busy;
+      }
+    };
+    return el;
+  }, el => el.upd(v));
+}
+
+/** The speaker joins a nearby Auracast broadcast (TV, phone). */
+function assistPart(v) {
+  const a = v.assist;
+  if (!a) return null;
+  return part("assist", JSON.stringify([a.rows, a.note, codeRow]), () => {
+    const rows = a.rows.map((b, i) => h("div", { class: "row tall" },
+      h("div", { class: "stack" }, h("span", { text: b.name }), b.detail && h("span", { class: "detail", text: b.detail })),
+      h("button", { class: "textbtn", text: b.joined ? "Leave" : "Join", onclick: () => {
+        if (b.joined) cmd(C.assistLeave);
+        else if (b.locked) { codeRow = i; render(); }
+        else joinBroadcast(i, "");
+      } })));
+    if (codeRow >= 0 && codeRow < a.rows.length) {
+      const input = h("input", { class: "nameinput", "aria-label": "Access code", placeholder: "Code", spellcheck: "false",
+        autocomplete: "off" });
+      input.addEventListener("keydown", e => {
+        if (e.key === "Enter") joinBroadcast(codeRow, input.value);
+        if (e.key === "Escape") { codeRow = -1; render(); }
+      });
+      rows.push(row(fixed("Access code"), input, h("button", { class: "textbtn", text: "Join",
+        onclick: () => joinBroadcast(codeRow, input.value) })));
+      setTimeout(() => input.focus());
+    }
+    if (a.note) rows.push(row(h("span", { class: "hint warn", text: a.note })));
+    const hint = h("span", { class: "hint" });
+    const scan = h("button", { class: "textbtn", onclick: () => { codeRow = -1; cmd(C.assistScan, !view.assist.scanning); } });
+    rows.push(row(hint, scan));
+    const el = section("AURACAST BROADCASTS", rows);
+    el.upd = v => {
+      const a = v.assist;
+      scan.textContent = a.scanning ? "Stop" : "Search";
+      hint.textContent = a.scanning ? "Searching…" : a.rows.length ? "" : "Let the speaker play a nearby broadcast (TV, phone).";
+    };
     return el;
   }, el => el.upd(v));
 }
 
 function speakerPart(v) {
-  return part("speaker", [v.feedback != null, v.hasTimers].join(), () => {
+  const key = [v.feedback != null, v.hasTimers, v.pairing != null, v.remotePower != null, v.hasPower, v.powered, v.hasReset];
+  return part("speaker", key.join(), () => {
     const count = h("span", { class: "count", hidden: true });
     const input = h("input", { class: "nameinput", "aria-label": "Speaker name", spellcheck: "false", autocomplete: "off" });
     const shown = () => view && (view.name || "");
@@ -582,45 +809,44 @@ function speakerPart(v) {
     });
     function counter() { const n = [...input.value].length; count.textContent = n + "/16"; count.classList.toggle("over", n > 16); }
     const rows = [row(h("span", { class: "fixed", text: "Name" }), count, input)];
-    let fb, sb, po;
+    let fb, sb, po, pair, rp;
     if (v.feedback != null) rows.push(row(label("Feedback tones"), fb = toggle(v.feedback, b => cmd(C.feedback, b))));
     if (v.hasTimers) {
       rows.push(row(label("Auto standby"), sb = toggle(v.standby, b => cmd(C.standby, b))));
       rows.push(row(label("Auto power-off"), po = toggle(v.powerOff, b => cmd(C.powerOff, b))));
     }
     rows.push(row(label("Find speaker"), h("button", { class: "textbtn", text: "Play Sound", onclick: () => cmd(C.identify) })));
+    if (v.pairing != null) {
+      pair = h("button", { class: "textbtn", onclick: () => cmd(C.pairingMode) });
+      rows.push(row(label("Bluetooth pairing"), pair));
+    }
+    if (v.remotePower != null) rows.push(row(label("Turn on from this app"), rp = toggle(v.remotePower, b => cmd(C.remotePower, b))));
+    if (v.hasPower) {
+      rows.push(row(label(v.powered ? "Power" : "Power (standby)"), v.powered ? confirmBtn("Turn Off", () => cmd(C.turnOff))
+        : h("button", { class: "textbtn", text: "Turn On", onclick: () => cmd(C.turnOn) })));
+    }
+    if (v.hasReset) rows.push(row(label("Factory reset"), confirmBtn("Reset", () => cmd(C.reset))));
     const el = section("SPEAKER", rows);
     el.upd = v => {
       if (document.activeElement !== input) input.value = v.name;
       if (fb) fb.set(v.feedback);
       if (sb) sb.set(v.standby);
       if (po) po.set(v.powerOff);
+      if (pair) { pair.textContent = v.pairing ? "Pairing…" : "Pair New Device"; pair.disabled = v.pairing; }
+      if (rp) rp.set(v.remotePower);
     };
     return el;
   }, el => el.upd(v));
 }
 
-/** Forget needs a second click within 4 s. */
 function pairedPart(v) {
   if (!v.paired.length) return null;
   return part("paired", JSON.stringify(v.paired), () => {
-    let armed = null, disarm = 0;
-    const reset = () => { if (armed) armed.textContent = "Forget"; armed = null; clearTimeout(disarm); };
-    const rows = v.paired.map((d, i) => {
-      const forget = h("button", { class: "textbtn red", text: "Forget" });
-      forget.onclick = () => {
-        if (armed === forget) { reset(); return cmd(C.pairedForget, i); }
-        reset();
-        armed = forget;
-        forget.textContent = "Confirm";
-        disarm = setTimeout(reset, 4000);
-      };
-      return h("div", { class: "row tall" },
-        h("div", { class: "stack" }, h("span", { text: d.name }), h("span", { class: "detail", text: d.status })),
-        h("button", { class: "textbtn", text: d.connected ? "Disconnect" : "Connect",
-          onclick: () => { reset(); cmd(d.connected ? C.pairedDisconnect : C.pairedConnect, i); } }),
-        forget);
-    });
+    const rows = v.paired.map((d, i) => h("div", { class: "row tall" },
+      h("div", { class: "stack" }, h("span", { text: d.name }), h("span", { class: "detail", text: d.status })),
+      h("button", { class: "textbtn", text: d.connected ? "Disconnect" : "Connect",
+        onclick: () => cmd(d.connected ? C.pairedDisconnect : C.pairedConnect, i) }),
+      confirmBtn("Forget", () => cmd(C.pairedForget, i))));
     return section("PAIRED DEVICES", rows);
   });
 }
@@ -664,8 +890,8 @@ function render() {
   const kids = [];
   if (error) kids.push(h("div", { class: "error", text: error }));
   if (ready) {
-    kids.push(headPart(view), playbackPart(view), soundPart(view), lightsPart(view), multiPart(view), speakerPart(view),
-      pairedPart(view), aboutPart(view));
+    kids.push(headPart(view), playbackPart(view), soundPart(view), lightsPart(view), multiPart(view), assistPart(view),
+      speakerPart(view), pairedPart(view), aboutPart(view));
   } else {
     for (const k in built) delete built[k];
     kids.push(emptyPart(probing));
@@ -675,13 +901,16 @@ function render() {
 }
 
 // ---- demo (#demo): a simulated V5 speaker, for previews without hardware ----
-function demoSpeaker() {
+function demoSpeaker(onBytes, n) {
   const enc = s => [...new TextEncoder().encode(s)];
   const t = new Map([
-    [0x0004, [0x21, 0x69]], [0x0005, [1]], [0x0006, enc("Demo Xtreme 5")], [0x0008, enc("DEMO000001")],
-    [0x000A, [0x50, 0x1B, 0x6A, 0x00, 0x00, 0x01]], [0x000C, [1, 4, 2]], [0x000D, [0x80 | 80]], [0x0C40, [0x80]],
+    [0x0004, [0x21, 0x69]], [0x0005, [1]], [0x0006, enc(n > 1 ? "Demo Xtreme 5 (2)" : "Demo Xtreme 5")], [0x0008, enc("DEMO00000" + n)],
+    [0x000A, [0x50, 0x1B, 0x6A, 0x00, 0x00, n]], [0x000C, [1, 4, 2]], [0x000D, [0x80 | 80]], [0x0C40, [0x80]],
     [0x2006, [0]], [0x0013, [0x08, 0x87]], [0x0012, [0xFF, 0x7F]], [0x2D42, [12]], [0x2D49, [1]], [0x2005, [0]],
     [0x2C03, [0]], [0x0D00, [0x90]], [0x0D40, [0x88]], [0x0D80, [0, 0x00, 0x40, 0xFF]],
+    [0x2009, [0x81]], [0x0E80, [0]], [0x0CB1, [0, 0, 0, 0]], [0x0CB3, [0, 0, 0, 0]], [0x2D43, enc("Midnight Drive")],
+    [0x2D44, enc("The Demo Band")], [0x0BA5, [0]], [0x0045, [1]], [0x0056, [1]], [0x0D62, [1]], [0x0D45, [0]],
+    [0x0D61, [0, 0xFF, 0xFF, 0xFF, 0xFF]], [0x0B80, [0]], [0x2C01, [0]], [0x2C04, [1]], [0x2C05, []],
   ]);
   // 0E02 parametric EQ: category, band count at [2], 13-byte bands from [19], gain f32 BE at band[5].
   const eq = new Uint8Array(19 + 7 * 13);
@@ -690,11 +919,38 @@ function demoSpeaker() {
   t.set(0x0E02, [...eq]);
   // 0BA3 paired devices: MAC 6 | name 32 | flags (bit7 connected, bit6 active).
   const paired = [[1, "iPhone", 0xC0], [2, "MacBook Pro", 0x80], [3, "Pixel 9", 0]].map(([n, name, f]) => ({ mac: [0x50, 0x1B, 0x6A, 0, 0, n], name, f }));
-  const setPaired = () => t.set(0x0BA3, paired.flatMap(d => { const b = new Uint8Array(32); b.set(enc(d.name)); return [...d.mac, ...b, d.f]; }));
+  const pad = (s, k) => { const b = new Uint8Array(k); b.set(enc(s).slice(0, k)); return [...b]; };
+  const setPaired = () => t.set(0x0BA3, paired.flatMap(d => [...d.mac, ...pad(d.name, 32), d.f]));
   setPaired();
+  // Auracast broadcasts nearby: MAC 6 | address type | flags (bit7 locked) | name 32. Code "1234".
+  const casts = [["Living Room TV", 0x20], ["Kitchen", 0x80]].map(([name, f], i) => [0x41, 0x55, 0x52, 0, 0, i + 1, 1, f, ...pad(name, 32)]);
   const u16 = (b, i) => b[i] | b[i + 1] << 8;
   const packet = (cmd, payload) => new Uint8Array([0x00, 0xDD, cmd & 255, cmd >> 8, 1, 0, payload.length & 255, payload.length >> 8, ...payload]);
   const entry = id => { const v = t.get(id); return [id & 255, id >> 8, v.length & 255, v.length >> 8, ...v]; };
+  const notify = (ids, ms) => setTimeout(() => onBytes(packet(3, [0, 0, ...ids.flatMap(entry)])), ms);
+  const set = (id, val) => {
+    if (id === 0x0E01) notify([0x0E02], 30);   // EQ query → notify
+    else if (id === 0x0BA4) {
+      const k = paired.findIndex(d => d.mac.every((b, j) => b === val[j]));
+      if (k >= 0) { if (val[6] === 2) paired.splice(k, 1); else paired[k].f = val[6] ? 0x80 : 0; setPaired(); }
+    } else if (id === 0x0011 || id === 0x004F) t.set(0x0045, [id === 0x004F ? 1 : 0]);
+    else if (id === 0x0CB1) { t.set(id, val); t.set(0x0CB3, val); }
+    else if (id === 0x0BA5) { t.set(id, [1]); setTimeout(() => { t.set(id, [0]); notify([id], 0); }, 8000); }
+    else if (id === 0x2C07) {
+      t.set(0x2C01, [val[0] ? 4 : 0]);
+      t.set(0x2C05, val[0] ? enc("JBL Xtreme 5 Stereo") : []);
+    } else if (id === 0x0B81) {
+      t.set(0x0B80, [val[0] ? 1 : 0]);
+      if (val[0]) casts.forEach((c, i) => { setTimeout(() => { t.set(0x0B82, c); notify([0x0B82], 0); }, 700 + 500 * i); });
+    } else if (id === 0x0B83) {
+      const c = casts.find(c => c.slice(0, 6).every((b, j) => b === val[2 + j]));
+      const code = String.fromCharCode(...val.slice(9));
+      const status = !val[0] || !c ? 1 : c[7] & 0x80 && code !== "1234" ? (code ? 3 : 4) : 1;
+      t.set(0x0B83, [...val.slice(0, 8), status]);
+      if (status === 1) t.set(0x0B80, val[0] && c ? [2, 0, ...c] : [0]);
+      notify([0x0B83, 0x0B80], 400);
+    } else if (id !== 0x000F && id !== 0x0B85) t.set(id, val);
+  };
   let acc = [];
   return {
     write(b) {
@@ -713,16 +969,11 @@ function demoSpeaker() {
       } else if (cmd === 2) {
         for (let i = 0; i + 3 < p.length;) {
           const id = u16(p, i), n = u16(p, i + 2);
-          const val = p.slice(i + 4, i + 4 + n);
-          if (id === 0x0E01) setTimeout(() => onData(packet(3, [0, 0, ...entry(0x0E02)])), 30);   // EQ query → notify
-          else if (id === 0x0BA4) {
-            const k = paired.findIndex(d => d.mac.every((b, j) => b === val[j]));
-            if (k >= 0) { if (val[6] === 2) paired.splice(k, 1); else paired[k].f = val[6] ? 0x80 : 0; setPaired(); }
-          } else t.set(id, val);
+          set(id, p.slice(i + 4, i + 4 + n));
           i += 4 + n;
         }
       }
-      setTimeout(() => onData(packet(cmd, out)), 15);
+      setTimeout(() => onBytes(packet(cmd, out)), 15);
       return Promise.resolve();
     },
   };
@@ -738,7 +989,7 @@ function demoSpeaker() {
     return render();
   }
   render();
-  if (location.hash === "#demo") { devName = "Demo speaker"; begin(demoSpeaker()); }
+  if (location.hash === "#demo") { devName = "Demo speaker"; begin(demoSpeaker(onData, 1)); }
 })();
 window.addEventListener("error", e => { error = String(e.message); render(); });
 </script>

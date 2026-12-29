@@ -1,6 +1,7 @@
 //! What the UI shows, independent of the toolkit. Shared with the web app (`crates/web`),
 //! which includes this file by path; both crates bind `crate::proto` to `infinite-proto`.
 
+use crate::proto::assist::{Broadcast, Outcome};
 use crate::proto::eq::{self, cat};
 use crate::proto::light::{self, Kit};
 use crate::proto::{EqKind, Model, Proto, State, feat};
@@ -73,7 +74,95 @@ pub fn source(s: &State) -> String {
 pub fn duration(min: u32) -> String {
     match (min / 60, min % 60) {
         (0, m) => format!("{m} min"),
+        (h, 0) => format!("{h} h"),
         (h, m) => format!("{h} h {m} min"),
+    }
+}
+
+/// Timer choices in minutes; 0 = off.
+pub const SLEEP_MINUTES: [u32; 6] = [0, 15, 30, 45, 60, 90];
+pub const SUNSET_MINUTES: [u32; 4] = [0, 15, 30, 60];
+pub const BASS_BOOST: [&str; 3] = ["Off", "Deep", "Punchy"];
+
+pub fn timer_labels(opts: &[u32]) -> Vec<String> {
+    opts.iter().map(|&m| if m == 0 { "Off".into() } else { duration(m) }).collect()
+}
+
+/// Option closest to a running timer; 0 when off.
+pub fn timer_index(opts: &[u32], on: bool, secs: u32) -> usize {
+    if !on {
+        return 0;
+    }
+    let near = opts.iter().enumerate().skip(1).min_by_key(|&(_, &m)| (m * 60).abs_diff(secs));
+    near.map_or(0, |(i, _)| i)
+}
+
+/// "12 min left" while the sleep timer runs.
+pub fn sleep_left(s: &State) -> String {
+    match (s.sleep, s.sleep_left) {
+        (Some((true, _)), Some(t)) if t > 0 => format!("{} left", duration(t.div_ceil(60))),
+        _ => String::new(),
+    }
+}
+
+pub struct StereoView {
+    pub paired: bool,
+    pub name: String,
+    /// 0 left, 1 right, -1 unknown.
+    pub channel: i32,
+}
+
+pub fn stereo_view(s: &State) -> Option<StereoView> {
+    let st = s.stereo.as_ref()?;
+    let channel = match s.channel {
+        Some(c @ 1..=2) => i32::from(c) - 1,
+        _ => -1,
+    };
+    Some(StereoView { paired: st.paired, name: st.name.clone(), channel })
+}
+
+/// Joined broadcast first, then the others found.
+pub fn broadcasts(s: &State) -> Vec<&Broadcast> {
+    s.assist.as_ref().map_or_else(Vec::new, |a| a.joined.iter().chain(&a.found).collect())
+}
+
+pub struct BroadcastRow {
+    pub name: String,
+    pub detail: &'static str,
+    pub joined: bool,
+    pub locked: bool,
+}
+
+pub fn broadcast_rows(s: &State) -> Vec<BroadcastRow> {
+    let joined = s.assist.as_ref().and_then(|a| a.joined.as_ref()).map(|b| b.addr);
+    broadcasts(s)
+        .into_iter()
+        .map(|b| {
+            let j = joined == Some(b.addr);
+            BroadcastRow {
+                name: if b.name.is_empty() { mac(&b.addr) } else { b.name.clone() },
+                detail: if j {
+                    "Listening"
+                } else if b.locked {
+                    "Needs an access code"
+                } else {
+                    ""
+                },
+                joined: j,
+                locked: b.locked,
+            }
+        })
+        .collect()
+}
+
+/// Last join attempt, when it didn't work.
+pub fn assist_note(s: &State) -> &'static str {
+    match s.assist.as_ref().and_then(|a| a.outcome) {
+        Some(Outcome::WrongCode) => "Wrong access code.",
+        Some(Outcome::NeedsCode) => "This broadcast needs an access code.",
+        Some(Outcome::Timeout) => "Couldn't join: no answer from the broadcast.",
+        Some(Outcome::Failed) => "Couldn't join the broadcast.",
+        _ => "",
     }
 }
 

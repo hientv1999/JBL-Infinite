@@ -13,14 +13,18 @@ Independent open-source project. Not affiliated with or endorsed by HARMAN or JB
 - Playtime Boost, feedback tones, Auracast quality, auto standby / power-off (V5)
 - Audio source (live while the window is open); play status, volume, play/pause and skip only where the speaker supports them (not Flip 7 / Xtreme 4: they report fixed values)
 - PartyBoost / Auracast mode
-- Lights (Grip, Go 5, Xtreme 5; not yet tested on hardware): on/off, effect, brightness / temperature / palette (Grip), colour / colour cycle (Xtreme 5)
+- Stereo pair (two speakers of the same model): pair with Left/Right, switch channel, unpair. Legacy `A0` / V5 `2C07`
+- Auracast broadcasts: the speaker searches for and joins a nearby broadcast (TV, phone), with access code
+- V5, shown only when the speaker reports them: Bass Boost (Deep / Punchy), Smart EQ, sleep timer, now playing, Bluetooth pairing mode, remote power off/on, factory reset
+- Lights (Grip, Go 5, Xtreme 5; not yet tested on hardware): on/off, effect, brightness / temperature / palette (Grip), colour / colour cycle (Xtreme 5); V5: charging light, Bass Boost light, sunset mode
 - Paired devices (V5; not yet tested on hardware): name and status of each phone/computer paired with the speaker; connect, disconnect, forget. Older speakers (Flip 7, Xtreme 4) only report a count
 - Rename, find (beep)
+- Not tested on hardware yet: stereo pair, Auracast broadcasts and all V5 extras above
 - Reconnects to the last speaker at startup
 
 Target speakers: phase 1 Flip family (Flip 4–7, Flip Essential); phase 2 Charge, Xtreme, Go, Boombox, Clip, Pulse. Model table: [crates/proto/src/catalog.rs](crates/proto/src/catalog.rs).
 
-Not supported yet: firmware updates, stereo pairing (`A0`), Xtreme 4 / Go 4 preset EQ (needs app-side filter coefficients), Flip 6 / Boombox 2–3 / Pulse 5 if the OS won't open their GATT over classic Bluetooth.
+Not supported yet: firmware updates, Xtreme 4 / Go 4 preset EQ (needs app-side filter coefficients), Flip 6 / Boombox 2–3 / Pulse 5 if the OS won't open their GATT over classic Bluetooth.
 
 ## Size and resources
 
@@ -28,7 +32,7 @@ macOS arm64, release:
 
 | | |
 |---|---|
-| `infinite` (app) | 3.9 MB |
+| `infinite` (app) | 4.1 MB |
 | Idle CPU | 0% |
 | Memory (window open) | 28 MB footprint |
 
@@ -48,11 +52,12 @@ tools/bundle-macos.sh                      # dist/Infinite.app (needed for the B
 
 ### Web
 
-- `tools/build-web.sh` → `web/index.html`: one self-contained file (~185 KB; the Rust core as inline wasm). Needs `rustup target add wasm32-unknown-unknown`.
+- `tools/build-web.sh` → `web/index.html`: one self-contained file (~235 KB; the Rust core as inline wasm). Needs `rustup target add wasm32-unknown-unknown`.
 - Host it anywhere over HTTPS (Web Bluetooth requires it; `localhost` also works).
 - Chrome / Edge on Windows, macOS, Linux, ChromeOS, Android. Not Safari, Firefox or any iOS browser (no Web Bluetooth).
 - No advert data in the browser, so it probes the speaker: legacy info (`AA 11`), then V5 product ID.
 - Same controls as the app. No tray or auto-reconnect: the browser asks for the speaker on each visit.
+- Stereo pair: the browser asks for the second speaker too; both are connected while pairing.
 - Drops back to the connect screen when the speaker disconnects, or stops answering (legacy: 3 requests and 8 s of silence, ~10 s; V5: one unanswered read, ~3–7 s), since browsers can be slow to report a speaker that powered off.
 - `index.html#demo`: simulated Xtreme 5, for previews without hardware.
 

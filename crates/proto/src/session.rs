@@ -5,6 +5,7 @@ use alloc::string::String;
 use alloc::vec;
 use alloc::vec::Vec;
 
+use crate::assist::{self, Assist};
 use crate::eq::{self, EqState, cat};
 use crate::frame::{Frame, FrameDecoder};
 use crate::info::{self, Battery, Token};
@@ -12,6 +13,7 @@ use crate::legacy as op;
 use crate::light::{self, Kit, Light};
 use crate::model::{EqKind, Model, Proto, feat, legacy_player_control, lookup};
 use crate::paired::{self, Paired};
+use crate::stereo::{self, Join, Stereo};
 use crate::v5;
 
 /// Capabilities the speaker can turn out not to have.
@@ -28,6 +30,8 @@ pub mod cap {
     pub const POWER_OFF: u16 = 1 << 9;
     pub const SOURCE: u16 = 1 << 10;
     pub const PAIRED: u16 = 1 << 11;
+    pub const STEREO: u16 = 1 << 12;
+    pub const ASSIST: u16 = 1 << 13;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -61,6 +65,27 @@ pub struct State {
     pub light: Light,
     /// Paired source devices (V5).
     pub paired: Option<Vec<Paired>>,
+    pub stereo: Option<Stereo>,
+    /// Auracast assistant; `None` until the speaker answers.
+    pub assist: Option<Assist>,
+    // V5 only, each `None` until reported.
+    /// 0 off, 1 deep, 2 punchy.
+    pub bass_boost: Option<u8>,
+    pub smart_eq: Option<bool>,
+    /// Sleep timer: on, seconds.
+    pub sleep: Option<(bool, u32)>,
+    pub sleep_left: Option<u32>,
+    /// Discoverable for a new phone.
+    pub pairing: Option<bool>,
+    pub song: Option<String>,
+    pub artist: Option<String>,
+    /// Off = standby, still reachable (remote power on).
+    pub power: Option<bool>,
+    pub remote_power: Option<bool>,
+    pub charging_light: Option<bool>,
+    pub bass_light: Option<bool>,
+    /// Sunset mode (lights fade out): on, duration in seconds.
+    pub sunset: Option<(bool, u16)>,
     /// [`cap`] bits the speaker rejected.
     pub unsupported: u16,
 }
@@ -107,6 +132,31 @@ pub enum Action {
     LightColor(bool, [u8; 3]),
     /// A [`paired::op`] on the paired device with this MAC.
     PairedDevice([u8; 6], u8),
+    /// Bluetooth address only (a stereo partner's).
+    ReadMac,
+    /// 0 off, 1 deep, 2 punchy.
+    BassBoost(u8),
+    SmartEq(bool),
+    /// Sleep timer in seconds; 0 = off.
+    Sleep(u32),
+    /// Discoverable for a new phone.
+    PairingMode,
+    PowerOff,
+    PowerOn,
+    RemotePower(bool),
+    FactoryReset,
+    ChargingLight(bool),
+    BassLight(bool),
+    /// Sunset mode in seconds; 0 = off.
+    Sunset(u16),
+    /// [`stereo::LEFT`] / [`stereo::RIGHT`]; the partner follows.
+    StereoChannel(u8),
+    StereoGroup(Join),
+    StereoUngroup,
+    BroadcastScan(bool),
+    /// Join the found broadcast with this address; access code, empty if none.
+    BroadcastJoin([u8; 6], String),
+    BroadcastLeave,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,6 +219,21 @@ pub enum Commit {
     AutoPowerOff(bool, u16),
     Light(Light),
     Paired(Vec<Paired>),
+    Channel(u8),
+    Unpaired,
+    /// Scan started (found list cleared) or stopped.
+    Scan(bool),
+    Joining,
+    Left,
+    BassBoost(u8),
+    SmartEq(bool),
+    Sleep(bool, u32),
+    Pairing,
+    Power(bool),
+    RemotePower(bool),
+    ChargingLight(bool),
+    BassLight(bool),
+    Sunset(bool, u16),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -212,6 +277,31 @@ fn trunc_name(s: &str) -> String {
 }
 
 const LEGACY_TIMEOUT: u32 = 1500;
+
+/// V5 features read on refresh and when a UI opens; each shows only once reported.
+const V5_EXTRAS: [u16; 18] = {
+    use v5::feat as f;
+    [
+        f::BASS_BOOST,
+        f::SMART_EQ,
+        f::SLEEP,
+        f::SLEEP_LEFT,
+        f::PAIRING_MODE,
+        f::SONG,
+        f::ARTIST,
+        f::POWER_STATUS,
+        f::REMOTE_POWER,
+        f::CHARGING_LIGHT,
+        f::BASS_LIGHT,
+        f::SUNSET,
+        f::ASSIST_INFO,
+        f::PARTY_GROUP_TYPE,
+        f::PARTY_CHANNEL,
+        f::PARTY_GROUP_NAME,
+        f::PARTY_GROUP_ID,
+        f::PARTY_PARTNER_MAC,
+    ]
+};
 const V5_TIMEOUT: u32 = 3000;
 
 impl Session {
@@ -348,7 +438,10 @@ impl Session {
             Action::ReadInfo => {
                 v.push(self.dev_info_legacy());
                 v.extend(self.usage_legacy());
+                v.extend(self.read_stereo_legacy());
+                v.extend(self.read_assist_legacy());
             }
+            Action::ReadMac => v.push(self.dev_info_legacy()),
             Action::ReadUsage => v.extend(self.usage_legacy()),
             Action::Battery => {
                 v.push(self.legacy(op::REQ_DEV_INFO_TOKEN, &[0, 0x44], &[op::RET_DEV_INFO], 0, Commit::None));
@@ -446,17 +539,80 @@ impl Session {
             Action::LinkMode(m) => {
                 v.push(self.legacy(op::SET_LINK_MODE, &[*m], &[op::RET_LINK_MODE], cap::LINK, Commit::None));
             }
+            Action::StereoChannel(c) => {
+                let p = [0, 0x46, *c];
+                v.push(self.legacy(op::SET_DEV_INFO, &p, &[], 0, Commit::Channel(*c)));
+            }
+            Action::StereoGroup(j) => {
+                let p = stereo::create(true, j.primary, j.channel, j.id, &j.name, &j.partner);
+                v.push(self.stereo_legacy(&p, Commit::None));
+            }
+            Action::StereoUngroup => {
+                if let Some(st) = &self.state.stereo {
+                    let partner = st.partner.as_ref().map_or(&[][..], |m| &m[..]);
+                    let p = stereo::create(false, true, stereo::LEFT, st.id, &st.name, partner);
+                    v.push(self.stereo_legacy(&p, Commit::Unpaired));
+                }
+            }
+            Action::BroadcastScan(on) if self.state.assist.is_some() => {
+                let act = if *on { assist::action::SCAN } else { assist::action::STOP };
+                let mut r = self.legacy(assist::REQ, &[act], &[], 0, Commit::Scan(*on));
+                r.expect = Match::None;
+                v.push(r);
+            }
+            Action::BroadcastJoin(addr, code) => {
+                if let Some(b) = self.state.assist.as_ref().and_then(|a| a.get(addr)) {
+                    let mut r = self.legacy(assist::CONNECT, &assist::join_legacy(b, code), &[], 0, Commit::Joining);
+                    r.timeout_ms = 10_000;
+                    v.push(r);
+                    v.extend(self.read_assist_legacy());
+                }
+            }
+            Action::BroadcastLeave if self.state.assist.is_some() => {
+                v.push(self.legacy(assist::CONNECT, &[0], &[], 0, Commit::Left));
+                v.extend(self.read_assist_legacy());
+            }
             // Not available over BLE on legacy speakers.
-            Action::AutoStandby(..) | Action::AutoPowerOff(..) => {}
+            Action::AutoStandby(..) | Action::AutoPowerOff(..) | Action::FactoryReset => {}
             Action::LightOn(_)
             | Action::LightEffect(_)
             | Action::LightBrightness(_)
             | Action::LightTemperature(_)
             | Action::LightPreset(_)
             | Action::LightColor(..)
-            | Action::PairedDevice(..) => {}
+            | Action::PairedDevice(..)
+            | Action::BassBoost(_)
+            | Action::SmartEq(_)
+            | Action::Sleep(_)
+            | Action::PairingMode
+            | Action::PowerOff
+            | Action::PowerOn
+            | Action::RemotePower(_)
+            | Action::ChargingLight(_)
+            | Action::BassLight(_)
+            | Action::Sunset(_)
+            | Action::BroadcastScan(_)
+            | Action::BroadcastLeave => {}
         }
         v
+    }
+
+    fn read_stereo_legacy(&self) -> Option<Request> {
+        let r = self.legacy(stereo::REQ_INFO, &[], &[stereo::RET_INFO], cap::STEREO, Commit::None);
+        self.supported(cap::STEREO).then_some(r)
+    }
+
+    /// `A0`, then the group read back.
+    fn stereo_legacy(&self, p: &[u8], commit: Commit) -> Request {
+        let mut r = self.legacy(stereo::REQ_CREATE, p, &[stereo::RET_INFO], 0, commit);
+        r.timeout_ms = 3000;
+        r
+    }
+
+    /// Only Auracast models; others would just stay silent.
+    fn read_assist_legacy(&self) -> Option<Request> {
+        let r = self.legacy(assist::REQ, &[assist::action::STATUS], &[assist::RET], cap::ASSIST, Commit::None);
+        (self.may(feat::AURACAST) && self.supported(cap::ASSIST)).then_some(r)
     }
 
     fn v5_requests(&self, a: &Action) -> Vec<Request> {
@@ -479,13 +635,26 @@ impl Session {
                 v.extend(self.v5_requests(&Action::ReadEq));
                 v.extend(self.read_light());
                 v.extend(self.read_paired());
+                v.push(self.v5_get(&V5_EXTRAS));
             }
             Action::Battery => v.push(self.v5_get(&[f::BATTERY])),
-            Action::ReadPlayer => v.push(self.v5_get(&[f::AUDIO_VOLUME, f::AUDIO_PLAYING])),
+            Action::ReadPlayer => {
+                let mut ids = vec![f::AUDIO_VOLUME, f::AUDIO_PLAYING];
+                // Only what the speaker has shown it has, so the poll stays one GET.
+                if self.state.song.is_some() {
+                    ids.extend([f::SONG, f::ARTIST]);
+                }
+                if self.state.sleep.is_some_and(|t| t.0) {
+                    ids.push(f::SLEEP_LEFT);
+                }
+                v.push(self.v5_get(&ids));
+            }
             Action::ReadInfo => {
                 v.push(self.v5_get(&[f::DEVICE_NAME, f::BATTERY, f::PARTY_ROLE]));
                 v.extend(self.read_paired());
+                v.push(self.v5_get(&V5_EXTRAS));
             }
+            Action::ReadMac => v.push(self.v5_get(&[f::MAC])),
             // TotalPlaybackTime (`1008`) unit unknown; the paired list rides on this poll instead.
             Action::ReadUsage => v.extend(self.read_paired()),
             // The EQ comes back as a notification.
@@ -565,8 +734,64 @@ impl Session {
                     v.extend(self.read_paired());
                 }
             }
+            Action::BassBoost(x) => {
+                // Bit 7 on, bits 0–6 the kind (1 deep, 2 punchy); off keeps the last kind.
+                let kind = if *x == 0 { self.state.bass_boost.filter(|&k| k > 0).unwrap_or(1) } else { *x };
+                let b = if *x == 0 { kind } else { 0x80 | kind };
+                v.push(self.v5_set(f::BASS_BOOST, &[b], 0, Commit::BassBoost(*x)));
+            }
+            Action::SmartEq(on) => {
+                v.push(self.v5_set(f::SMART_EQ, &[if *on { 0x80 } else { 0 }], 0, Commit::SmartEq(*on)))
+            }
+            Action::Sleep(t) => {
+                let on = *t > 0;
+                let w = if on { 0x8000_0000 | (t & 0x7FFF_FFFF) } else { 0 };
+                v.push(self.v5_set(f::SLEEP, &w.to_le_bytes(), 0, Commit::Sleep(on, *t)));
+            }
+            Action::PairingMode => v.push(self.v5_set(f::PAIRING_MODE, &[1, 120], 0, Commit::Pairing)),
+            Action::PowerOff => v.push(self.v5_set(f::POWER_OFF, &[0, 0], 0, Commit::Power(false))),
+            Action::PowerOn => v.push(self.v5_set(f::POWER_ON, &[0, 0], 0, Commit::Power(true))),
+            Action::RemotePower(on) => v.push(self.v5_set(f::REMOTE_POWER, &[*on as u8], 0, Commit::RemotePower(*on))),
+            Action::FactoryReset => v.push(self.v5_set(f::FACTORY_RESET, &[], 0, Commit::None)),
+            Action::ChargingLight(on) => {
+                v.push(self.v5_set(f::CHARGING_LIGHT, &[*on as u8], 0, Commit::ChargingLight(*on)))
+            }
+            Action::BassLight(on) => v.push(self.v5_set(f::BASS_LIGHT, &[*on as u8], 0, Commit::BassLight(*on))),
+            Action::Sunset(t) => {
+                let on = *t > 0;
+                let d = if on { *t } else { 0xFFFF };
+                let [a, b] = d.to_le_bytes();
+                v.push(self.v5_set(f::SUNSET, &[on as u8, a, b, a, b], 0, Commit::Sunset(on, *t)));
+            }
+            Action::StereoChannel(c) => v.push(self.v5_set(f::PARTY_CHANNEL, &[*c], 0, Commit::Channel(*c))),
+            Action::StereoGroup(j) => {
+                v.push(self.v5_set(f::PARTY_GROUP_ACTION, &[1], 0, Commit::None));
+                if j.primary {
+                    v.push(self.v5_set(f::PARTY_CHANNEL, &[j.channel], 0, Commit::Channel(j.channel)));
+                }
+            }
+            Action::StereoUngroup => v.push(self.v5_set(f::PARTY_GROUP_ACTION, &[0], 0, Commit::Unpaired)),
+            Action::BroadcastScan(on) => {
+                v.push(self.v5_set(f::ASSIST_SCAN, &assist::scan_v5(*on), 0, Commit::Scan(*on)))
+            }
+            Action::BroadcastJoin(addr, code) => {
+                if let Some(b) = self.state.assist.as_ref().and_then(|a| a.get(addr)) {
+                    v.push(self.v5_select(true, b, code, Commit::Joining));
+                }
+            }
+            Action::BroadcastLeave => {
+                if let Some(b) = self.state.assist.as_ref().and_then(|a| a.joined.as_ref()) {
+                    v.push(self.v5_select(false, b, "", Commit::Left));
+                }
+            }
         }
         v
+    }
+
+    fn v5_select(&self, join: bool, b: &assist::Broadcast, code: &str, commit: Commit) -> Request {
+        let (sel, play) = assist::select_v5(join, b, code);
+        let body = v5::set(&[(v5::feat::ASSIST_PLAY, &play), (v5::feat::ASSIST_SELECT, &sel)]);
+        self.v5_req(v5::SET, &body, 0, commit)
     }
 
     fn read_paired(&self) -> Option<Request> {
@@ -671,6 +896,43 @@ impl Session {
             Commit::AutoPowerOff(on, t) => s.auto_power_off = Some((on, t)),
             Commit::Light(l) => s.light = l,
             Commit::Paired(l) => s.paired = Some(l),
+            Commit::Channel(c) => s.channel = Some(c),
+            Commit::Unpaired => {
+                if let Some(st) = s.stereo.as_mut() {
+                    st.paired = false;
+                }
+            }
+            Commit::Scan(on) => {
+                let a = s.assist.get_or_insert_default();
+                a.scanning = on;
+                if on {
+                    a.found.clear();
+                    a.outcome = None;
+                }
+            }
+            Commit::Joining => {
+                if let Some(a) = s.assist.as_mut() {
+                    a.outcome = None;
+                }
+            }
+            Commit::Left => {
+                if let Some(a) = s.assist.as_mut() {
+                    a.joined = None;
+                    a.outcome = None;
+                }
+            }
+            Commit::BassBoost(b) => s.bass_boost = Some(b),
+            Commit::SmartEq(b) => s.smart_eq = Some(b),
+            Commit::Sleep(on, t) => {
+                s.sleep = Some((on, t));
+                s.sleep_left = Some(if on { t } else { 0 });
+            }
+            Commit::Pairing => s.pairing = Some(true),
+            Commit::Power(b) => s.power = Some(b),
+            Commit::RemotePower(b) => s.remote_power = Some(b),
+            Commit::ChargingLight(b) => s.charging_light = Some(b),
+            Commit::BassLight(b) => s.bass_light = Some(b),
+            Commit::Sunset(on, t) => s.sunset = Some((on, t)),
         }
         true
     }
@@ -752,6 +1014,18 @@ impl Session {
                 }
                 s.usage = Some((on, play));
             }
+            stereo::RET_INFO => {
+                let i = stereo::parse(p);
+                s.stereo = Some(i.stereo);
+                s.role = i.role.or(s.role);
+                s.channel = i.channel.or(s.channel);
+            }
+            assist::RET => assist::apply_legacy(s.assist.get_or_insert_default(), p),
+            op::DEV_ACK if p.first() == Some(&assist::CONNECT) => {
+                if let (Some(a), Some(&r)) = (s.assist.as_mut(), p.get(1)) {
+                    a.outcome = Some(assist::legacy_outcome(r));
+                }
+            }
             _ => {}
         }
         fed.changed |= *s != before;
@@ -815,6 +1089,43 @@ impl Session {
                         s.light.color = Some((c == 1, [r, g, b]));
                     }
                 }
+                f::BASS_BOOST => {
+                    s.bass_boost = b0.map(|b| {
+                        if b & 0x80 == 0 {
+                            0
+                        } else if b & 0x7F == 2 {
+                            2
+                        } else {
+                            1
+                        }
+                    })
+                }
+                f::SMART_EQ => s.smart_eq = b0.map(|b| b & 0x80 != 0),
+                f::SLEEP => s.sleep = u32_le(v).map(|w| (w >> 31 == 1, w & 0x7FFF_FFFF)),
+                f::SLEEP_LEFT => s.sleep_left = u32_le(v).map(|w| if w >> 31 == 1 { w & 0x7FFF_FFFF } else { 0 }),
+                f::PAIRING_MODE => s.pairing = b0.map(|b| b == 1),
+                f::SONG => s.song = Some(text(v)),
+                f::ARTIST => s.artist = Some(text(v)),
+                f::POWER_STATUS => s.power = b0.map(|b| b != 0),
+                f::REMOTE_POWER => s.remote_power = b0.map(|b| b != 0),
+                f::CHARGING_LIGHT => s.charging_light = b0.map(|b| b == 1),
+                f::BASS_LIGHT => s.bass_light = b0.map(|b| b == 1),
+                // On, duration, countdown (s, `FFFF` = none); the duration picks the option.
+                f::SUNSET => {
+                    if let [on, d0, d1, ..] = *v {
+                        let d = u16::from_le_bytes([d0, d1]);
+                        s.sunset = Some((on == 1, if d == 0xFFFF { 0 } else { d }));
+                    }
+                }
+                f::ASSIST_INFO => assist::apply_info(s.assist.get_or_insert_default(), v),
+                f::ASSIST_GROUP => assist::apply_found(s.assist.get_or_insert_default(), v),
+                f::ASSIST_SELECT => assist::apply_select(s.assist.get_or_insert_default(), v),
+                f::ASSIST_SCAN => s.assist.get_or_insert_default().scanning = b0 == Some(1),
+                f::PARTY_GROUP_TYPE => s.stereo.get_or_insert_default().paired = b0.is_some_and(stereo::v5_paired),
+                f::PARTY_CHANNEL => s.channel = b0,
+                f::PARTY_GROUP_NAME => s.stereo.get_or_insert_default().name = text(v),
+                f::PARTY_GROUP_ID => s.stereo.get_or_insert_default().id = v.try_into().unwrap_or_default(),
+                f::PARTY_PARTNER_MAC => s.stereo.get_or_insert_default().partner = v.try_into().ok(),
                 _ => {}
             }
         }
@@ -829,6 +1140,15 @@ impl Session {
             self.model = lookup(p);
         }
     }
+}
+
+fn u32_le(v: &[u8]) -> Option<u32> {
+    Some(u32::from_le_bytes(v.get(..4)?.try_into().ok()?))
+}
+
+/// UTF-8, NUL padding dropped.
+fn text(v: &[u8]) -> String {
+    String::from_utf8_lossy(v).trim_end_matches('\0').into()
 }
 
 #[cfg(test)]
@@ -922,7 +1242,8 @@ mod tests {
         assert_eq!(st.mac, Some([1, 2, 3, 4, 5, 6]));
         assert_eq!((st.linked, st.auracast_support, st.audio_source), (Some(2), Some(true), Some(1)));
         let r = s.requests(&Action::ReadInfo);
-        assert_eq!(r.iter().map(|q| q.writes[0][1]).collect::<Vec<_>>(), [op::REQ_DEV_INFO, op::REQ_USAGE]);
+        let ops = [op::REQ_DEV_INFO, op::REQ_USAGE, stereo::REQ_INFO, assist::REQ];
+        assert_eq!(r.iter().map(|q| q.writes[0][1]).collect::<Vec<_>>(), ops);
     }
 
     #[test]
@@ -1034,6 +1355,105 @@ mod tests {
         let mut s = Session::new(None, Proto::V5);
         feed(&mut s, &v5_reply(&[(v5::feat::PRODUCT_ID, &[0x21, 0x68])]));
         assert_eq!((s.state.pid, s.model.map(|m| m.name)), (Some(0x2168), Some("Go 5")));
+    }
+
+    #[test]
+    fn legacy_stereo() {
+        let mut s = Session::new(Some(0x2107), Proto::Legacy);
+        let r = s.requests(&Action::ReadInfo);
+        assert!(r.iter().any(|q| q.writes[0] == [0xAA, 0xA1, 0x00] && q.cap == cap::STEREO));
+        assert!(r.iter().any(|q| q.writes[0] == [0xAA, 0xE7, 0x01, 0x00] && q.cap == cap::ASSIST));
+        let mut a2 = vec![0xAA, 0xA2, 0];
+        a2.extend(stereo::create(true, true, stereo::LEFT, [1, 2, 3, 4], "Pair", &[9; 6]));
+        a2[2] = (a2.len() - 3) as u8;
+        feed(&mut s, &a2);
+        let st = s.state.stereo.clone().unwrap();
+        assert!(st.paired && st.partner == Some([9; 6]));
+        assert_eq!((s.state.channel, s.state.role), (Some(stereo::LEFT), Some(1)));
+        let r = s.requests(&Action::StereoChannel(stereo::RIGHT));
+        assert_eq!(r[0].writes[0], [0xAA, 0x15, 3, 0, 0x46, 2]);
+        let r = s.requests(&Action::StereoUngroup);
+        assert_eq!(&r[0].writes[0][..5], &[0xAA, 0xA0, r[0].writes[0][2], 1, 1]);
+        assert_eq!(r[0].writes[0][5], 2);
+        assert!(s.commit(&r[0].commit) && !s.state.stereo.as_ref().unwrap().paired);
+        let j = Join { primary: false, channel: 2, id: [5; 4], name: "x".into(), partner: [7; 6] };
+        let r = s.requests(&Action::StereoGroup(j));
+        assert_eq!(&r[0].writes[0][3..12], &[1, 1, 1, 2, 1, 1, 3, 1, 2]);
+    }
+
+    #[test]
+    fn legacy_broadcast_join() {
+        let mut s = Session::new(Some(0x2107), Proto::Legacy);
+        assert!(s.requests(&Action::BroadcastScan(true)).is_empty());
+        // A found source: address, name.
+        feed(&mut s, &[0xAA, 0xE8, 14, 1, 12, 1, 6, 1, 2, 3, 4, 5, 6, 2, 2, b'T', b'V']);
+        let r = s.requests(&Action::BroadcastScan(true));
+        assert_eq!((r[0].writes[0].as_slice(), &r[0].expect), (&[0xAA, 0xE7, 1, 1][..], &Match::None));
+        let r = s.requests(&Action::BroadcastJoin([1, 2, 3, 4, 5, 6], String::new()));
+        assert_eq!(r[0].writes[0], [0xAA, 0xEC, 9, 1, 1, 6, 1, 2, 3, 4, 5, 6]);
+        // Wrong code.
+        let (_, inc) = feed(&mut s, &[0xAA, 0x00, 2, 0xEC, 1]);
+        assert_eq!(r[0].expect.check(&inc[0]), Some(Reply::Rejected));
+        assert_eq!(s.state.assist.as_ref().unwrap().outcome, Some(assist::Outcome::WrongCode));
+    }
+
+    #[test]
+    fn v5_extras() {
+        use v5::feat as f;
+        let mut s = Session::new(Some(0x2169), Proto::V5);
+        let r = s.requests(&Action::Refresh);
+        assert!(r.iter().any(|q| q.writes[0].ends_with(&v5::get(&V5_EXTRAS)) && q.fallback.len() == 18));
+        let sleep = (0x8000_0000u32 | 1800).to_le_bytes();
+        feed(
+            &mut s,
+            &v5_reply(&[
+                (f::BASS_BOOST, &[0x82]),
+                (f::SMART_EQ, &[0x80]),
+                (f::SLEEP, &sleep),
+                (f::SONG, b"Song\0\0"),
+                (f::POWER_STATUS, &[1]),
+                (f::SUNSET, &[1, 0x08, 0x07, 0x10, 0x00]),
+                (f::PARTY_GROUP_TYPE, &[2]),
+                (f::PARTY_CHANNEL, &[2]),
+            ]),
+        );
+        let st = &s.state;
+        assert_eq!((st.bass_boost, st.smart_eq, st.sleep), (Some(2), Some(true), Some((true, 1800))));
+        assert_eq!((st.song.as_deref(), st.power, st.sunset), (Some("Song"), Some(true), Some((true, 1800))));
+        assert_eq!((st.stereo.as_ref().map(|x| x.paired), st.channel), (Some(true), Some(2)));
+        // Player poll picks up song and sleep countdown.
+        let r = s.requests(&Action::ReadPlayer);
+        assert!(r[0].writes[0].ends_with(&v5::get(&[
+            f::AUDIO_VOLUME,
+            f::AUDIO_PLAYING,
+            f::SONG,
+            f::ARTIST,
+            f::SLEEP_LEFT
+        ])));
+        // Bass boost off keeps the kind.
+        let r = s.requests(&Action::BassBoost(0));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::BASS_BOOST, &[2])])));
+        let r = s.requests(&Action::Sleep(0));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::SLEEP, &[0, 0, 0, 0])])));
+        let r = s.requests(&Action::Sunset(900));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::SUNSET, &[1, 0x84, 0x03, 0x84, 0x03])])));
+        let r = s.requests(&Action::StereoGroup(Join {
+            primary: true,
+            channel: 1,
+            id: [0; 4],
+            name: "x".into(),
+            partner: [0; 6],
+        }));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::PARTY_GROUP_ACTION, &[1])])));
+        // A found broadcast, then join: subgroup play and group selection in one SET.
+        let mut g = vec![1, 2, 3, 4, 5, 6, 1, 0x40];
+        g.extend_from_slice(b"TV\0");
+        let mut body = vec![0, 0];
+        body.extend(v5::set(&[(f::ASSIST_GROUP, &g)]));
+        feed(&mut s, &v5::packets(v5::DIRECT, v5::NOTIFY, &body, 500)[0]);
+        let r = s.requests(&Action::BroadcastJoin([1, 2, 3, 4, 5, 6], String::new()));
+        let sel = [1, 1, 1, 2, 3, 4, 5, 6, 0xFF];
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::ASSIST_PLAY, &[1, 0, 0]), (f::ASSIST_SELECT, &sel)])));
     }
 
     #[test]

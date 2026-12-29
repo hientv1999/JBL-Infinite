@@ -27,9 +27,28 @@ pub mod feat {
     pub const BATTERY: u16 = 0x000D;
     pub const BATTERY_RIGHT: u16 = 0x000E;
     pub const FACTORY_RESET: u16 = 0x000F;
+    /// u16le delay in seconds.
+    pub const POWER_OFF: u16 = 0x0011;
     pub const AUTO_POWER_OFF: u16 = 0x0012;
     pub const AUTO_STANDBY: u16 = 0x0013;
+    pub const POWER_STATUS: u16 = 0x0045;
+    pub const POWER_ON: u16 = 0x004F;
+    /// Stay reachable over BLE when off, so an app can turn it on.
+    pub const REMOTE_POWER: u16 = 0x0056;
+    /// Auracast assistant; see [`crate::assist`].
+    pub const ASSIST_INFO: u16 = 0x0B80;
+    pub const ASSIST_SCAN: u16 = 0x0B81;
+    pub const ASSIST_GROUP: u16 = 0x0B82;
+    pub const ASSIST_SELECT: u16 = 0x0B83;
+    pub const ASSIST_PLAY: u16 = 0x0B85;
+    pub const PAIRING_MODE: u16 = 0x0BA5;
     pub const FEEDBACK_TONE: u16 = 0x0C40;
+    pub const SLEEP: u16 = 0x0CB1;
+    pub const SLEEP_LEFT: u16 = 0x0CB3;
+    pub const BASS_LIGHT: u16 = 0x0D45;
+    pub const SUNSET: u16 = 0x0D61;
+    pub const CHARGING_LIGHT: u16 = 0x0D62;
+    pub const SMART_EQ: u16 = 0x0E80;
     pub const EQ_QUERY: u16 = 0x0E01;
     pub const EQ_INFO: u16 = 0x0E02;
     pub const EQ_PORTABLE_INFO: u16 = 0x0E7E;
@@ -54,9 +73,16 @@ pub mod feat {
     pub const PARTY_CONNECTION: u16 = 0x2C02;
     pub const PARTY_ROLE: u16 = 0x2C03;
     pub const PARTY_CHANNEL: u16 = 0x2C04;
+    pub const PARTY_GROUP_NAME: u16 = 0x2C05;
+    pub const PARTY_GROUP_ID: u16 = 0x2C06;
+    /// `01` create, `00` remove.
+    pub const PARTY_GROUP_ACTION: u16 = 0x2C07;
+    pub const PARTY_PARTNER_MAC: u16 = 0x2C81;
     pub const AUDIO_OPERATION: u16 = 0x2D40;
     pub const AUDIO_MUTE: u16 = 0x2D41;
     pub const AUDIO_VOLUME: u16 = 0x2D42;
+    pub const SONG: u16 = 0x2D43;
+    pub const ARTIST: u16 = 0x2D44;
     pub const AUDIO_PLAYING: u16 = 0x2D49;
 }
 
