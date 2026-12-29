@@ -88,10 +88,13 @@ Replies may be split over notifications or packed several per notification [hw]:
 | `97` / `98` | `99` (Flip 7 0.7.6.0; JBL ONE also accepts ACK) | 7-band EQ [hw] | long frames; see EQ |
 | `9D` | `9E` | usage | `02 0C 0B` → `{id 04 u32be}`: `0B` power-on min, `0C` playback min |
 | `A0` | `A2` | create stereo/Auracast group | TLV: `01 01 a  02 01 b  03 01 c  04 01 d  05 04 <group id>  06 <n> <name ≤30>  07 <n> <partner MAC>  08 01 14` |
-| `A1` | `A2` | Auracast group info | |
+| `A1` | `A2` | Auracast group info | none → same TLV as `A0` (`04` channel, `05` group ID, `06` name, `07` partner MAC) |
 | `A8` / `A7` | `A6` | player | req `01 02 03` → `01 01 <playing> 02 01 <x> 03 01 <vol>`; empty req → empty `A6` [hw]. Set `<id> 01 <v>`: id 1 play/pause, 2 skip (0 prev, 1 next), 3 volume 0–32. Flip 7: `A7` ignored, no reply [hw]; JBL ONE never sends it. Flip 7 `A8` reply is fixed (`01 01 01 02 01 01 03 01 0F`) whether playing or idle and whatever the phone's volume: no player state there [hw] |
 | `AF` | `B0` | Auracast sound quality | `00`/`01` |
 | `B1` / `B2` | `B3` | Playtime Boost | set `00`/`01` |
+| `E7` | `E8` | Auracast assistant (speaker joins a nearby broadcast; JBL ONE, cloud-gated models) | `00` status, `01 [window]` scan, `02` stop. `E8` TLV: `01` address, `02` name, `03` status, `04` needs code, `06` code, `20`–`24` subgroup index/name/active/supported/quality. Status 0 none, 1 ok, 2 timeout; role 0 none, 1 joined, 2 broadcasting |
+| `EC` | `E8` | Auracast assistant join/leave | `01` join, `00` leave → 0 ok, 1 wrong code, 2 timeout, 3 error; layout unchecked |
+| `ED` | `E8` | Auracast assistant broadcast | `01` start, `00` stop; quality 0 standard, 1 high; layout unchecked |
 | `F1` | `F2` | auth (plays a tone) | `<action 1 play, 2 cancel> <seconds>` → `00` ok |
 
 Not over BLE on legacy: auto standby/power-off, factory reset (button combo).
@@ -148,10 +151,12 @@ High-bit tokens are length-prefixed strings. Older speakers (Charge 4) pack seve
 | Battery (left) | `000D` | bit7 charging, bits0–6 % |
 | Battery (right) | `000E` | same |
 | FactoryReset | `000F` | empty |
-| ManualPowerOff | `0011` | u16 |
+| ManualPowerOff | `0011` | u16le delay s (JBL ONE sends 0) |
 | AutoPowerOff | `0012` | u16le: bit15 on, bits0–14 s (off → `7FFF`) |
 | AutoStandby | `0013` | u16le: bit15 on, bits0–14 s |
-| PowerStatus | `0045` | u8 |
+| PowerStatus | `0045` | u8, non-zero = on |
+| ManualPowerOn | `004F` | u16le `0`; JBL ONE sends it over its "secure GATT" link (not checked) |
+| RemotePowerEnableStatus | `0056` | `01` on |
 | TotalPlaybackTime | `1008` | u32 |
 | AuracastMode | `2004` | u8 |
 | AuracastStandardQuality | `2005` | u8 |
