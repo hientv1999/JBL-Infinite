@@ -53,7 +53,7 @@ tools/bundle-macos.sh                      # dist/Infinite.app (needed for the B
 - Chrome / Edge on Windows, macOS, Linux, ChromeOS, Android. Not Safari, Firefox or any iOS browser (no Web Bluetooth).
 - No advert data in the browser, so it probes the speaker: legacy info (`AA 11`), then V5 product ID.
 - Same controls as the app. No tray or auto-reconnect: the browser asks for the speaker on each visit.
-- Drops back to the connect screen when the speaker disconnects, or stops answering (3 requests and 8 s of silence: ~10 s legacy, ~20 s V5), since browsers can be slow to report a speaker that powered off.
+- Drops back to the connect screen when the speaker disconnects, or stops answering (legacy: 3 requests and 8 s of silence, ~10 s; V5: one unanswered read, ~3–7 s), since browsers can be slow to report a speaker that powered off.
 - `index.html#demo`: simulated Xtreme 5, for previews without hardware.
 
 ### Windows

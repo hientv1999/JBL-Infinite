@@ -33,6 +33,9 @@ const PROBE_SETTLE_MS: f64 = 300.0;
 /// unsupported requests, so one or two silent requests alone aren't enough.
 const LOST_REQUESTS: u8 = 3;
 const LOST_MS: f64 = 8000.0;
+/// V5 answers every read, so one silent try of a core GET (no [`cap`]) with nothing heard
+/// for this long is enough: ~3–7 s after power-off with the page's 3 s player poll.
+const LOST_V5_MS: f64 = 4000.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -244,6 +247,14 @@ impl Core {
                     Some((q, h)) if now >= q.min(h) => self.finish(true, now),
                     Some(_) => {}
                     None if now < w.deadline => {}
+                    None if self.s.proto == Proto::V5
+                        && w.req.cap == 0
+                        && w.req.expect == (Match::V5 { cmd: v5::GET })
+                        && now - self.last_rx >= LOST_V5_MS =>
+                    {
+                        self.phase = Phase::Lost;
+                        self.changed = true;
+                    }
                     None if w.tries < RETRIES => {
                         w.tries += 1;
                         w.deadline = now + f64::from(w.req.timeout_ms);
@@ -631,6 +642,25 @@ mod tests {
         }
         assert_eq!(c.phase, Phase::Lost);
         assert!(c.view().contains(r#""phase":"lost""#));
+    }
+
+    #[test]
+    fn silent_v5_is_lost_fast() {
+        let mut c = Core::new(180, 0.0);
+        drain(&mut c);
+        c.tick(2500.0);
+        let mut body = vec![0, 0];
+        body.extend(v5::set(&[(v5::feat::PRODUCT_ID, &[0x21, 0x69])]));
+        c.feed(&v5::packets(v5::DIRECT, v5::GET, &body, 500)[0], 2600.0);
+        assert_eq!(c.phase, Phase::Ready);
+        // The refresh GET goes unanswered: one retry, then lost.
+        let mut t = 2600.0;
+        while c.phase == Phase::Ready && t < 30_000.0 {
+            t += 100.0;
+            c.tick(t);
+        }
+        assert_eq!(c.phase, Phase::Lost);
+        assert!(t - 2600.0 <= 7000.0, "{t}");
     }
 
     #[test]
