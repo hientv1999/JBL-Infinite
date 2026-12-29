@@ -13,6 +13,13 @@ export struct InfoRow {
     sub: bool,
 }
 
+/// A phone or computer paired with the speaker.
+export struct PairedDevice {
+    name: string,
+    status: string,
+    connected: bool,
+}
+
 export struct Band {
     label: string,
     value: float,
@@ -662,6 +669,16 @@ export component Main inherits Window {
     in property <bool> charging;
     /// "About this speaker": only what the speaker reported.
     in property <[InfoRow]> info;
+    in property <[PairedDevice]> paired;
+    /// Row index, [`paired::op`] (0 disconnect, 1 connect, 2 forget).
+    callback paired-op(int, int);
+    /// Row whose Forget awaits a second click.
+    property <int> forget-row: -1;
+    Timer {
+        interval: 4s;
+        running: root.forget-row >= 0;
+        triggered => { root.forget-row = -1; }
+    }
     callback disconnect();
     callback identify();
     callback rename(string);
@@ -1293,6 +1310,46 @@ export component Main inherits Window {
                     TextButton {
                         text: "Play Sound";
                         clicked => { root.identify(); }
+                    }
+                }
+            }
+
+            if root.connected && root.paired.length > 0: Section {
+                title: "PAIRED DEVICES";
+                for d[i] in root.paired: Row {
+                    divider: i > 0;
+                    row-height: 48px;
+                    VerticalLayout {
+                        alignment: center;
+                        horizontal-stretch: 1;
+                        Label {
+                            text: d.name;
+                        }
+                        Text {
+                            text: d.status;
+                            color: Theme.secondary;
+                            font-size: 11px;
+                            overflow: elide;
+                        }
+                    }
+                    TextButton {
+                        text: d.connected ? "Disconnect" : "Connect";
+                        clicked => {
+                            root.forget-row = -1;
+                            root.paired-op(i, d.connected ? 0 : 1);
+                        }
+                    }
+                    TextButton {
+                        text: root.forget-row == i ? "Confirm" : "Forget";
+                        tint: Theme.red;
+                        clicked => {
+                            if root.forget-row == i {
+                                root.forget-row = -1;
+                                root.paired-op(i, 2);
+                            } else {
+                                root.forget-row = i;
+                            }
+                        }
                     }
                 }
             }

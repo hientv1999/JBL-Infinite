@@ -11,6 +11,7 @@ use crate::info::{self, Battery, Token};
 use crate::legacy as op;
 use crate::light::{self, Kit, Light};
 use crate::model::{EqKind, Model, Proto, feat, legacy_player_control, lookup};
+use crate::paired::{self, Paired};
 use crate::v5;
 
 /// Capabilities the speaker can turn out not to have.
@@ -26,6 +27,7 @@ pub mod cap {
     pub const STANDBY: u16 = 1 << 8;
     pub const POWER_OFF: u16 = 1 << 9;
     pub const SOURCE: u16 = 1 << 10;
+    pub const PAIRED: u16 = 1 << 11;
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,6 +59,8 @@ pub struct State {
     /// Minutes powered on, minutes playing.
     pub usage: Option<(u32, u32)>,
     pub light: Light,
+    /// Paired source devices (V5).
+    pub paired: Option<Vec<Paired>>,
     /// [`cap`] bits the speaker rejected.
     pub unsupported: u16,
 }
@@ -101,6 +105,8 @@ pub enum Action {
     LightPreset(u8),
     /// Colour cycle, RGB.
     LightColor(bool, [u8; 3]),
+    /// A [`paired::op`] on the paired device with this MAC.
+    PairedDevice([u8; 6], u8),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -162,6 +168,7 @@ pub enum Commit {
     AutoStandby(bool, u16),
     AutoPowerOff(bool, u16),
     Light(Light),
+    Paired(Vec<Paired>),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -446,7 +453,8 @@ impl Session {
             | Action::LightBrightness(_)
             | Action::LightTemperature(_)
             | Action::LightPreset(_)
-            | Action::LightColor(..) => {}
+            | Action::LightColor(..)
+            | Action::PairedDevice(..) => {}
         }
         v
     }
@@ -470,12 +478,16 @@ impl Session {
                 v.push(self.v5_get(&ids));
                 v.extend(self.v5_requests(&Action::ReadEq));
                 v.extend(self.read_light());
+                v.extend(self.read_paired());
             }
             Action::Battery => v.push(self.v5_get(&[f::BATTERY])),
             Action::ReadPlayer => v.push(self.v5_get(&[f::AUDIO_VOLUME, f::AUDIO_PLAYING])),
-            Action::ReadInfo => v.push(self.v5_get(&[f::DEVICE_NAME, f::BATTERY, f::PARTY_ROLE])),
-            // TotalPlaybackTime (`1008`) unit unknown.
-            Action::ReadUsage => {}
+            Action::ReadInfo => {
+                v.push(self.v5_get(&[f::DEVICE_NAME, f::BATTERY, f::PARTY_ROLE]));
+                v.extend(self.read_paired());
+            }
+            // TotalPlaybackTime (`1008`) unit unknown; the paired list rides on this poll instead.
+            Action::ReadUsage => v.extend(self.read_paired()),
             // The EQ comes back as a notification.
             Action::ReadEq => v.push(self.v5_set(f::EQ_QUERY, &[0xFF], cap::EQ, Commit::None)),
             Action::Rename(name) => {
@@ -543,8 +555,22 @@ impl Session {
             | Action::LightTemperature(_)
             | Action::LightPreset(_)
             | Action::LightColor(..) => v.extend(self.set_light(a)),
+            Action::PairedDevice(mac, op) => {
+                if let Some(list) = &self.state.paired {
+                    let commit = Commit::Paired(paired::after(list, *mac, *op));
+                    let mut r = self.v5_set(f::PAIRED_OPERATE, &paired::operate(*mac, *op), 0, commit);
+                    // (Dis)connecting takes a moment: let it settle before reading the list back.
+                    r.settle_ms = 1500;
+                    v.push(r);
+                    v.extend(self.read_paired());
+                }
+            }
         }
         v
+    }
+
+    fn read_paired(&self) -> Option<Request> {
+        self.supported(cap::PAIRED).then(|| Request { cap: cap::PAIRED, ..self.v5_get(&[v5::feat::PAIRED_DEVICES]) })
     }
 
     fn read_light(&self) -> Option<Request> {
@@ -644,6 +670,7 @@ impl Session {
             Commit::AutoStandby(on, t) => s.auto_standby = Some((on, t)),
             Commit::AutoPowerOff(on, t) => s.auto_power_off = Some((on, t)),
             Commit::Light(l) => s.light = l,
+            Commit::Paired(l) => s.paired = Some(l),
         }
         true
     }
@@ -782,6 +809,7 @@ impl Session {
                     s.light.temperature = b0.and_then(|b| light::parse_level(b).1).or(s.light.temperature)
                 }
                 f::LIGHT_PRESET => s.light.preset = b0,
+                f::PAIRED_DEVICES => s.paired = Some(paired::parse(v)),
                 f::LIGHT_COLOR => {
                     if let [c, r, g, b, ..] = *v {
                         s.light.color = Some((c == 1, [r, g, b]));
@@ -973,6 +1001,32 @@ mod tests {
         assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_BRIGHTNESS, &[0x32])])));
         let r = s.requests(&Action::LightPreset(3));
         assert!(r[0].writes[0].ends_with(&v5::set(&[(f::LIGHT_PRESET, &[3])])));
+    }
+
+    #[test]
+    fn paired_devices() {
+        use v5::feat as f;
+        let mut s = Session::new(Some(light::GO_5), Proto::V5);
+        let want = v5::get(&[f::PAIRED_DEVICES]);
+        let r = s.requests(&Action::ReadUsage);
+        assert_eq!((r.len(), r[0].cap), (1, cap::PAIRED));
+        assert!(r[0].writes[0].ends_with(&want));
+        // No list yet: nothing to operate on.
+        assert!(s.requests(&Action::PairedDevice([1; 6], paired::op::FORGET)).is_empty());
+        let mut item = [0u8; 39];
+        item[..6].copy_from_slice(&[1; 6]);
+        item[6..12].copy_from_slice(b"iPhone");
+        item[38] = 0xC0;
+        feed(&mut s, &v5_reply(&[(f::PAIRED_DEVICES, &item)]));
+        assert_eq!(s.state.paired.as_ref().map(|l| (l.len(), l[0].active)), Some((1, true)));
+        let r = s.requests(&Action::PairedDevice([1; 6], paired::op::DISCONNECT));
+        assert!(r[0].writes[0].ends_with(&v5::set(&[(f::PAIRED_OPERATE, &[1, 1, 1, 1, 1, 1, 0])])));
+        assert!(r[0].settle_ms > 0 && r[1].writes[0].ends_with(&want));
+        assert!(s.commit(&r[0].commit));
+        assert_eq!(s.state.paired.as_ref().map(|l| l[0].connected), Some(false));
+        // Rejected once: never asked again.
+        s.reject(cap::PAIRED);
+        assert!(s.requests(&Action::ReadUsage).is_empty());
     }
 
     #[test]

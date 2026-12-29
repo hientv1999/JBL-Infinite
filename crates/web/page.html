@@ -49,6 +49,7 @@ button:disabled { cursor: default; }
 .textbtn { color: var(--accent); }
 .textbtn:active { opacity: .6; }
 .textbtn:disabled { color: var(--secondary); opacity: .45; }
+.textbtn.red { color: var(--red); }
 .head { display: flex; flex-direction: column; gap: 4px; padding: 0 4px; }
 .name { font-size: 22px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .sub { display: flex; align-items: center; gap: 12px; }
@@ -69,6 +70,10 @@ section > h2 { margin: 0 0 6px; padding: 0 var(--inset); font-size: 11px; font-w
 .row .label { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .fixed { flex: 0 0 auto; }
 .row .value { color: var(--secondary); text-align: right; }
+.row.tall { min-height: 48px; }
+.stack { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.stack span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.stack .detail { font-size: 11px; color: var(--secondary); }
 .row.info .value { flex: 1; overflow-wrap: anywhere; }
 .row.info .label { flex: 0 1 auto; }
 .row.info.subrow { min-height: 24px; padding-top: 2px; padding-bottom: 2px; }
@@ -134,7 +139,8 @@ const MAX_WRITE = 180;
 const PLAYER_POLL = 3000, SLOW_POLL = 60000;
 const C = { refresh: 0, battery: 1, player: 2, usage: 3, info: 4, identify: 5, feedback: 10, boost: 11, quality: 12,
   standby: 13, powerOff: 14, link: 15, volume: 20, playPause: 21, next: 22, prev: 23, preset: 30, lightOn: 40,
-  lightEffect: 41, lightBrightness: 42, lightTemp: 43, lightPreset: 44, lightCycle: 45, lightColor: 46 };
+  lightEffect: 41, lightBrightness: 42, lightTemp: 43, lightPreset: 44, lightCycle: 45, lightColor: 46,
+  pairedDisconnect: 50, pairedConnect: 51, pairedForget: 52 };
 
 let x;              // wasm exports
 let conn = null;    // { device, write(bytes) }
@@ -583,6 +589,31 @@ function speakerPart(v) {
   }, el => el.upd(v));
 }
 
+/** Forget needs a second click within 4 s. */
+function pairedPart(v) {
+  if (!v.paired.length) return null;
+  return part("paired", JSON.stringify(v.paired), () => {
+    let armed = null, disarm = 0;
+    const reset = () => { if (armed) armed.textContent = "Forget"; armed = null; clearTimeout(disarm); };
+    const rows = v.paired.map((d, i) => {
+      const forget = h("button", { class: "textbtn red", text: "Forget" });
+      forget.onclick = () => {
+        if (armed === forget) { reset(); return cmd(C.pairedForget, i); }
+        reset();
+        armed = forget;
+        forget.textContent = "Confirm";
+        disarm = setTimeout(reset, 4000);
+      };
+      return h("div", { class: "row tall" },
+        h("div", { class: "stack" }, h("span", { text: d.name }), h("span", { class: "detail", text: d.status })),
+        h("button", { class: "textbtn", text: d.connected ? "Disconnect" : "Connect",
+          onclick: () => { reset(); cmd(d.connected ? C.pairedDisconnect : C.pairedConnect, i); } }),
+        forget);
+    });
+    return section("PAIRED DEVICES", rows);
+  });
+}
+
 function aboutPart(v) {
   if (!v.info.length) return null;
   return part("about", JSON.stringify(v.info), () => section("ABOUT THIS SPEAKER", v.info.map(r =>
@@ -622,7 +653,7 @@ function render() {
   if (error) kids.push(h("div", { class: "error", text: error }));
   if (ready) {
     kids.push(headPart(view), playbackPart(view), soundPart(view), lightsPart(view), multiPart(view), speakerPart(view),
-      aboutPart(view));
+      pairedPart(view), aboutPart(view));
   } else {
     for (const k in built) delete built[k];
     kids.push(emptyPart(probing));
@@ -645,6 +676,10 @@ function demoSpeaker() {
   eq[0] = 0xC1; eq[2] = 7;
   [3, 1.5, 0, -1, 0, 2, 4].forEach((g, i) => new DataView(eq.buffer).setFloat32(19 + i * 13 + 5, g));
   t.set(0x0E02, [...eq]);
+  // 0BA3 paired devices: MAC 6 | name 32 | flags (bit7 connected, bit6 active).
+  const paired = [[1, "iPhone", 0xC0], [2, "MacBook Pro", 0x80], [3, "Pixel 9", 0]].map(([n, name, f]) => ({ mac: [0x50, 0x1B, 0x6A, 0, 0, n], name, f }));
+  const setPaired = () => t.set(0x0BA3, paired.flatMap(d => { const b = new Uint8Array(32); b.set(enc(d.name)); return [...d.mac, ...b, d.f]; }));
+  setPaired();
   const u16 = (b, i) => b[i] | b[i + 1] << 8;
   const packet = (cmd, payload) => new Uint8Array([0x00, 0xDD, cmd & 255, cmd >> 8, 1, 0, payload.length & 255, payload.length >> 8, ...payload]);
   const entry = id => { const v = t.get(id); return [id & 255, id >> 8, v.length & 255, v.length >> 8, ...v]; };
@@ -666,8 +701,12 @@ function demoSpeaker() {
       } else if (cmd === 2) {
         for (let i = 0; i + 3 < p.length;) {
           const id = u16(p, i), n = u16(p, i + 2);
+          const val = p.slice(i + 4, i + 4 + n);
           if (id === 0x0E01) setTimeout(() => onData(packet(3, [0, 0, ...entry(0x0E02)])), 30);   // EQ query → notify
-          else t.set(id, p.slice(i + 4, i + 4 + n));
+          else if (id === 0x0BA4) {
+            const k = paired.findIndex(d => d.mac.every((b, j) => b === val[j]));
+            if (k >= 0) { if (val[6] === 2) paired.splice(k, 1); else paired[k].f = val[6] ? 0x80 : 0; setPaired(); }
+          } else t.set(id, val);
           i += 4 + n;
         }
       }

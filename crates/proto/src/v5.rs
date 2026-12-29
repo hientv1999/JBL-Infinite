@@ -41,6 +41,9 @@ pub mod feat {
     pub const LIGHT_TEMPERATURE: u16 = 0x0D42;
     pub const LIGHT_PRESET: u16 = 0x0D46;
     pub const LIGHT_COLOR: u16 = 0x0D80;
+    /// Paired source devices; see [`crate::paired`].
+    pub const PAIRED_DEVICES: u16 = 0x0BA3;
+    pub const PAIRED_OPERATE: u16 = 0x0BA4;
     pub const AURACAST_MODE: u16 = 0x2004;
     pub const AURACAST_QUALITY: u16 = 0x2005;
     pub const PLAYTIME_BOOST: u16 = 0x2006;

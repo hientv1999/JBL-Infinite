@@ -169,6 +169,8 @@ High-bit tokens are length-prefixed strings. Older speakers (Charge 4) pack seve
 | AudioMuteStatus | `2D41` | u8 |
 | AudioVolume | `2D42` | u8 |
 | AudioPlayingStatus | `2D49` | u8 |
+| PairedBTDeviceList | `0BA3` | 39 B each: MAC 6 (display order), name 32 (UTF-8, NUL-padded), flags (bit7 connected, bit6 active, bit5 peripheral). JBL ONE reads it on models with its Auracast assistant; untested |
+| OperatePairedBTDevice | `0BA4` | MAC 6, op: `00` disconnect, `01` connect, `02` forget |
 
 Full ID list (234 features incl. lights, mics, Auracast assistant): `V5DevInfoFeatID` in the JBL ONE app.
 
@@ -217,4 +219,6 @@ Preset curves (7-band, 48 kHz) are in `crates/proto/src/eq.rs` (`PRESETS_7`), fr
 ## To verify on hardware
 
 - `6A` Auracast/PartyBoost and `A0` stereo on Flip 7 + Xtreme 4.
+- V5 `0BA3`/`0BA4` paired devices: which models answer; whether the list is pushed on change.
+- Legacy speakers report only a linked-device count (token `45`); no names.
 - Flip 6 over BR/EDR GATT from macOS/Windows/Linux.

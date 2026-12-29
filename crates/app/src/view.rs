@@ -141,7 +141,7 @@ pub fn info_rows(m: Option<&Model>, s: &State) -> Vec<Info> {
         v.push(row("Serial number", x.clone()));
     }
     if let Some(a) = s.mac {
-        v.push(row("Bluetooth address", a.map(|b| format!("{b:02X}")).join(":")));
+        v.push(row("Bluetooth address", mac(&a)));
     }
     if let Some(n) = s.linked {
         v.push(row("Linked devices", n.to_string()));
@@ -179,4 +179,32 @@ pub fn light_effects(m: Option<&Model>, s: &State) -> &'static [u8] {
 /// Colour can't be picked: colour cycle on, or an effect with its own colours.
 pub fn light_color_off(s: &State) -> bool {
     s.light.color.is_some_and(|c| c.0) || s.light.effect == Some(light::effect::NEON)
+}
+
+fn mac(a: &[u8; 6]) -> String {
+    a.map(|b| format!("{b:02X}")).join(":")
+}
+
+/// A paired source device as shown: name (MAC if unnamed) and status.
+pub struct PairedRow {
+    pub name: String,
+    pub status: &'static str,
+    pub connected: bool,
+}
+
+pub fn paired_rows(s: &State) -> Vec<PairedRow> {
+    let list = s.paired.as_deref().unwrap_or_default();
+    list.iter()
+        .map(|p| PairedRow {
+            name: if p.name.is_empty() { mac(&p.mac) } else { p.name.clone() },
+            status: if p.active {
+                "Active"
+            } else if p.connected {
+                "Connected"
+            } else {
+                "Not connected"
+            },
+            connected: p.connected,
+        })
+        .collect()
 }

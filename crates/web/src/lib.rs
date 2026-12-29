@@ -334,6 +334,11 @@ impl Core {
                 let Some(&rgb) = SWATCHES.get(arg as usize) else { return };
                 Action::LightColor(false, rgb)
             }
+            // Paired device `arg`: 50 disconnect, 51 connect, 52 forget.
+            50..=52 => {
+                let Some(p) = s.paired.as_ref().and_then(|l| l.get(arg as usize)) else { return };
+                Action::PairedDevice(p.mac, (code - 50) as u8)
+            }
             _ => return,
         };
         self.act(a, now);
@@ -435,6 +440,17 @@ impl Core {
             o.str("label", r.label);
             o.str("value", &r.value);
             o.bool("sub", r.sub);
+            j.raw(&o.close());
+        }
+        j.close_in(']');
+
+        j.key("paired");
+        j.open('[');
+        for r in paired_rows(s) {
+            let mut o = Json::obj();
+            o.str("name", &r.name);
+            o.str("status", r.status);
+            o.bool("connected", r.connected);
             j.raw(&o.close());
         }
         j.close_in(']');
@@ -583,6 +599,15 @@ mod tests {
         assert_eq!(c.phase, Phase::Ready);
         assert_eq!(c.s.model.map(|m| m.name), Some("Xtreme 5"));
         assert!(!drain(&mut c).is_empty());
+        // A paired list, as a notification.
+        let mut item = [0u8; 39];
+        item[6..12].copy_from_slice(b"iPhone");
+        item[38] = 0x80;
+        let mut body = vec![0, 0];
+        body.extend(v5::set(&[(v5::feat::PAIRED_DEVICES, &item)]));
+        c.feed(&v5::packets(v5::DIRECT, v5::NOTIFY, &body, 500)[0], 2700.0);
+        let v = c.view();
+        assert!(v.contains(r#""paired":[{"name":"iPhone","status":"Connected","connected":true}]"#), "{v}");
     }
 
     #[test]

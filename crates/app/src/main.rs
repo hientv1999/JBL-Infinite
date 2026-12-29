@@ -25,7 +25,7 @@ use slint::{
 };
 use view::{
     DEFAULT_TIMER_SECS, SWATCHES, band_shape, info_rows, is_custom, light_color_off, light_effects, light_kit,
-    preset_index, presets, source,
+    paired_rows, preset_index, presets, source,
 };
 
 /// Scan at startup to reconnect the last speaker.
@@ -154,6 +154,7 @@ struct Win {
     presets: Rc<VecModel<SharedString>>,
     info: Rc<VecModel<InfoRow>>,
     effects: Rc<VecModel<SharedString>>,
+    paired: Rc<VecModel<PairedDevice>>,
     /// Last state pushed to the UI. Sliders only move when the speaker's value changes,
     /// so a battery update can't yank a slider the user is dragging.
     shown: Option<State>,
@@ -341,6 +342,13 @@ impl App {
                 .map(|r| InfoRow { label: r.label.into(), value: r.value.into(), sub: r.sub })
                 .collect(),
         );
+        update_rows(
+            &w.paired,
+            paired_rows(s)
+                .into_iter()
+                .map(|r| PairedDevice { name: r.name.into(), status: r.status.into(), connected: r.connected })
+                .collect(),
+        );
 
         // Where play/volume can't be set, the speaker's values are fixed (Flip 7): don't show them.
         let control = m.is_some_and(|m| m.player_control()) && s.unsupported & cap::PLAYER == 0;
@@ -435,6 +443,7 @@ impl App {
             presets: Rc::new(VecModel::default()),
             info: Rc::new(VecModel::default()),
             effects: Rc::new(VecModel::default()),
+            paired: Rc::new(VecModel::default()),
             ui,
             shown: None,
             icon_scale: 0.0,
@@ -451,6 +460,7 @@ impl App {
         w.ui.set_presets(ModelRc::from(w.presets.clone()));
         w.ui.set_info(ModelRc::from(w.info.clone()));
         w.ui.set_light_effects(ModelRc::from(w.effects.clone()));
+        w.ui.set_paired(ModelRc::from(w.paired.clone()));
         let swatches: Vec<slint::Color> =
             SWATCHES.iter().map(|&[r, g, b]| slint::Color::from_rgb_u8(r, g, b)).collect();
         w.ui.set_swatches(ModelRc::new(VecModel::from(swatches)));
@@ -600,6 +610,14 @@ fn wire(ui: &Main) {
         if let Some(&rgb) = SWATCHES.get(i as usize) {
             act(Action::LightColor(false, rgb));
         }
+    });
+    ui.on_paired_op(|i, op| {
+        with_app(|a| {
+            let mac = a.state.paired.as_ref().and_then(|l| l.get(i as usize)).map(|p| p.mac);
+            if let Some(mac) = mac {
+                a.run(Action::PairedDevice(mac, op as u8));
+            }
+        });
     });
     ui.on_link_set(|i| {
         with_app(|a| {

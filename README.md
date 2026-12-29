@@ -14,6 +14,7 @@ Independent open-source project. Not affiliated with or endorsed by HARMAN or JB
 - Audio source (live while the window is open); play status, volume, play/pause and skip only where the speaker supports them (not Flip 7 / Xtreme 4: they report fixed values)
 - PartyBoost / Auracast mode
 - Lights (Grip, Go 5, Xtreme 5; not yet tested on hardware): on/off, effect, brightness / temperature / palette (Grip), colour / colour cycle (Xtreme 5)
+- Paired devices (V5; not yet tested on hardware): name and status of each phone/computer paired with the speaker; connect, disconnect, forget. Older speakers (Flip 7, Xtreme 4) only report a count
 - Rename, find (beep)
 - Reconnects to the last speaker at startup
 

@@ -14,6 +14,7 @@ pub mod info;
 pub mod legacy;
 pub mod light;
 pub mod model;
+pub mod paired;
 pub mod session;
 pub mod v5;
 
