@@ -38,6 +38,8 @@ export global Icons {
     in property <image> next;
     in property <image> chevrons;
     in property <image> check;
+    in property <image> bolt;
+    in property <image> bolt-halo;
 }
 
 global Theme {
@@ -52,6 +54,8 @@ global Theme {
     out property <color> green: #30d158;
     out property <color> orange: #ff9f0a;
     out property <color> red: #ff453a;
+    /// Backdrop-dark, for cut-outs.
+    out property <color> ink: #1c1a1f;
     out property <length> inset: 14px;
 }
 
@@ -600,6 +604,7 @@ component Battery inherits HorizontalLayout {
         color: Theme.text;
         font-size: 15px;
         vertical-alignment: center;
+        accessible-label: root.level + "%" + (root.charging ? ", charging" : "");
     }
     VerticalLayout {
         alignment: center;
@@ -630,6 +635,23 @@ component Battery inherits HorizontalLayout {
                 height: 9px;
                 border-radius: 2px;
                 background: root.charging ? Theme.green : root.level <= 20 ? Theme.red : Theme.text;
+            }
+            // iOS-style bolt over the body, cut out of the fill.
+            if root.charging: Image {
+                x: 5.5px;
+                y: 0;
+                width: 13px;
+                height: 13px;
+                source: Icons.bolt-halo;
+                colorize: Theme.ink;
+            }
+            if root.charging: Image {
+                x: 5.5px;
+                y: 0;
+                width: 13px;
+                height: 13px;
+                source: Icons.bolt;
+                colorize: Theme.text;
             }
         }
     }
@@ -959,7 +981,7 @@ export component Main inherits Window {
                 HorizontalLayout {
                     spacing: 12px;
                     Text {
-                        text: root.model + (root.charging ? " · Charging" : "");
+                        text: root.model;
                         color: Theme.secondary;
                         horizontal-stretch: 1;
                         vertical-alignment: center;

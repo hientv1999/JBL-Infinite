@@ -25,6 +25,23 @@ pub fn poly(x: f32, y: f32, p: &[(f32, f32)]) -> f32 {
     d
 }
 
+/// Distance to any simple polygon (even-odd inside test).
+pub fn shape(x: f32, y: f32, p: &[(f32, f32)]) -> f32 {
+    let mut d = f32::MAX;
+    let mut inside = false;
+    for (i, &a) in p.iter().enumerate() {
+        let b = p[(i + 1) % p.len()];
+        d = d.min(seg(x, y, a, b));
+        if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1) {
+            inside = !inside;
+        }
+    }
+    if inside { -d } else { d }
+}
+
+/// Charging bolt (same path as the web page's).
+pub const BOLT: [(f32, f32); 6] = [(14.0, 2.0), (6.0, 13.2), (11.3, 13.2), (10.0, 22.0), (18.0, 10.8), (12.7, 10.8)];
+
 /// Speaker outline (capsule body, two driver rings), stroke half-width `t`.
 pub fn speaker(x: f32, y: f32, t: f32) -> f32 {
     let ring = |cx: f32| ((x - cx).hypot(y - 12.0) - 2.6).abs() - t;

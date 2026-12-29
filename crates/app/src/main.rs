@@ -52,6 +52,7 @@ const ICON_SPEAKER: f32 = 72.0;
 const ICON_PLAY: f32 = 24.0;
 const ICON_SKIP: f32 = 18.0;
 const ICON_SMALL: f32 = 14.0;
+const ICON_BOLT: f32 = 13.0;
 
 /// White alpha mask, `logical` px wide at `scale`, from a signed distance in a 24-unit box.
 fn icon(logical: f32, scale: f32, sdf: impl Fn(f32, f32) -> f32) -> Image {
@@ -83,6 +84,9 @@ fn set_icons(ui: &Main, scale: f32) {
         let down = seg(x, y, (7.5, 14.0), (12.0, 18.5)).min(seg(x, y, (12.0, 18.5), (16.5, 14.0)));
         up.min(down) - 1.3
     }));
+    g.set_bolt(icon(ICON_BOLT, scale, |x, y| glyph::shape(x, y, &glyph::BOLT)));
+    // Cut-out around the bolt, ~1 px.
+    g.set_bolt_halo(icon(ICON_BOLT, scale, |x, y| glyph::shape(x, y, &glyph::BOLT) - 2.0));
     g.set_check(icon(ICON_SMALL, scale, |x, y| {
         seg(x, y, (5.0, 12.5), (10.0, 17.5)).min(seg(x, y, (10.0, 17.5), (19.0, 6.5))) - 1.4
     }));

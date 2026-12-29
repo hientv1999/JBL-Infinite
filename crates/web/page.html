@@ -60,6 +60,8 @@ button:disabled { cursor: default; }
   border-radius: 3.5px; box-sizing: border-box; }
 .bat::after { content: ""; position: absolute; left: 25px; top: 4px; width: 2px; height: 5px; border-radius: 1px; background: var(--secondary); }
 .bat i { position: absolute; left: 2px; top: 2px; height: 9px; border-radius: 2px; background: var(--text); }
+/* iOS-style bolt over the body, cut out of the fill (path as the app's glyph::BOLT). */
+.bat svg { position: absolute; left: 5.5px; top: 0; width: 13px; height: 13px; overflow: visible; }
 .disc { height: 26px; padding: 0 11px; border-radius: 13px; background: #ff453a29; color: var(--red); font-size: 12px; font-weight: 600; }
 .disc:active { opacity: .6; }
 section > h2 { margin: 0 0 6px; padding: 0 var(--inset); font-size: 11px; font-weight: 600; letter-spacing: .6px; color: var(--secondary); }
@@ -284,6 +286,7 @@ const ICON = {
   prev: "M20 5v14L8.5 12zM4.7 6h1.6v12H4.7z",
   chevrons: "M7.5 10 12 5.5l4.5 4.5M7.5 14l4.5 4.5 4.5-4.5",
   bluetooth: "M7 7l10 10-5 5V2l5 5L7 17",
+  bolt: "M14 2 6 13.2h5.3L10 22l8-11.2h-5.3z",
 };
 const row = (...kids) => h("div", { class: "row" }, ...kids);
 const label = t => h("span", { class: "label", text: t });
@@ -385,14 +388,18 @@ function headPart(v) {
     const name = h("div", { class: "name" });
     const model = h("span", { class: "model" });
     const pct = h("span"), fillBar = h("i");
-    const bat = h("span", { class: "battery" }, pct, h("span", { class: "bat" }, fillBar));
+    const bolt = svg(13, ICON.bolt, { fill: "#f5f5f7", stroke: "#1c1a1f", "stroke-width": "4", "stroke-linejoin": "round",
+      "paint-order": "stroke" });
+    const bat = h("span", { class: "battery", role: "img" }, pct, h("span", { class: "bat" }, fillBar, bolt));
     const el = h("div", { class: "head" }, name, h("div", { class: "sub" }, model, bat,
       h("button", { class: "disc", text: "Disconnect", onclick: disconnect })));
     el.upd = v => {
       name.textContent = v.name || v.model;
-      model.textContent = v.model + (v.charging ? " · Charging" : "");
+      model.textContent = v.model;
       bat.hidden = v.battery < 0;
       pct.textContent = v.battery + "%";
+      bolt.style.display = v.charging ? "" : "none";
+      bat.setAttribute("aria-label", v.battery + "%" + (v.charging ? ", charging" : ""));
       fillBar.style.width = Math.max(1, 20 * Math.min(v.battery, 100) / 100) + "px";
       fillBar.style.background = v.charging ? "var(--green)" : v.battery <= 20 ? "var(--red)" : "var(--text)";
     };
@@ -667,7 +674,7 @@ function demoSpeaker() {
   const enc = s => [...new TextEncoder().encode(s)];
   const t = new Map([
     [0x0004, [0x21, 0x69]], [0x0005, [1]], [0x0006, enc("Demo Xtreme 5")], [0x0008, enc("DEMO000001")],
-    [0x000A, [0x50, 0x1B, 0x6A, 0x00, 0x00, 0x01]], [0x000C, [1, 4, 2]], [0x000D, [80]], [0x0C40, [0x80]],
+    [0x000A, [0x50, 0x1B, 0x6A, 0x00, 0x00, 0x01]], [0x000C, [1, 4, 2]], [0x000D, [0x80 | 80]], [0x0C40, [0x80]],
     [0x2006, [0]], [0x0013, [0x08, 0x87]], [0x0012, [0xFF, 0x7F]], [0x2D42, [12]], [0x2D49, [1]], [0x2005, [0]],
     [0x2C03, [0]], [0x0D00, [0x90]], [0x0D40, [0x88]], [0x0D80, [0, 0x00, 0x40, 0xFF]],
   ]);
