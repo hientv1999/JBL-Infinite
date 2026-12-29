@@ -143,7 +143,9 @@ pub fn info_rows(m: Option<&Model>, s: &State) -> Vec<Info> {
     if let Some(a) = s.mac {
         v.push(row("Bluetooth address", mac(&a)));
     }
-    if let Some(n) = s.linked {
+    // V5 has no count: use the connected devices in the paired list.
+    let connected = || s.paired.as_ref().map(|l| l.iter().filter(|p| p.connected).count());
+    if let Some(n) = s.linked.map(usize::from).or_else(connected) {
         v.push(row("Linked devices", n.to_string()));
     }
     if let Some(c @ 1..=2) = s.channel {

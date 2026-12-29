@@ -574,6 +574,7 @@ mod tests {
         // Product ID token 42 = 2107 (Flip 7), then battery.
         c.feed(&[0xAA, 0x12, 0x04, 0x00, 0x42, 0x21, 0x07], 10.0);
         c.feed(&[0xAA, 0x12, 0x03, 0x00, 0x44, 0x32], 20.0);
+        c.feed(&[0xAA, 0x12, 0x03, 0x00, 0x45, 0x02], 30.0);
         assert_eq!(c.phase, Phase::ProbeSettle);
         c.tick(400.0);
         assert_eq!(c.phase, Phase::Ready);
@@ -583,6 +584,7 @@ mod tests {
         let v = c.view();
         assert!(v.contains("\"model\":\"Flip 7\""), "{v}");
         assert!(v.contains("\"battery\":50"), "{v}");
+        assert!(v.contains(r#"{"label":"Linked devices","value":"2","sub":false}"#), "{v}");
     }
 
     #[test]
@@ -608,6 +610,7 @@ mod tests {
         c.feed(&v5::packets(v5::DIRECT, v5::NOTIFY, &body, 500)[0], 2700.0);
         let v = c.view();
         assert!(v.contains(r#""paired":[{"name":"iPhone","status":"Connected","connected":true}]"#), "{v}");
+        assert!(v.contains(r#"{"label":"Linked devices","value":"1","sub":false}"#), "{v}");
     }
 
     #[test]
